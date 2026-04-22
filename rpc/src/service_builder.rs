@@ -1,12 +1,12 @@
 #![allow(deprecated)]
 use crate::module::{
-    AlertRpcImpl, ChainRpcImpl, DebugRpcImpl, ExperimentRpcImpl, IndexerRpcImpl,
+    AlertRpcImpl, ArchiveRpcImpl, ChainRpcImpl, DebugRpcImpl, ExperimentRpcImpl, IndexerRpcImpl,
     IntegrationTestRpcImpl, MinerRpcImpl, NetRpcImpl, PoolRpcImpl, RichIndexerRpcImpl,
-    StatsRpcImpl, SubscriptionRpcImpl, add_alert_rpc_methods, add_chain_rpc_methods,
-    add_debug_rpc_methods, add_experiment_rpc_methods, add_indexer_rpc_methods,
-    add_integration_test_rpc_methods, add_miner_rpc_methods, add_net_rpc_methods,
-    add_pool_rpc_methods, add_rich_indexer_rpc_methods, add_stats_rpc_methods,
-    add_subscription_rpc_methods,
+    StatsRpcImpl, SubscriptionRpcImpl, add_alert_rpc_methods, add_archive_rpc_methods,
+    add_chain_rpc_methods, add_debug_rpc_methods, add_experiment_rpc_methods,
+    add_indexer_rpc_methods, add_integration_test_rpc_methods, add_miner_rpc_methods,
+    add_net_rpc_methods, add_pool_rpc_methods, add_rich_indexer_rpc_methods,
+    add_stats_rpc_methods, add_subscription_rpc_methods,
 };
 use crate::{IoHandler, RPCError};
 use ckb_app_config::{DBConfig, IndexerConfig, RpcConfig};
@@ -207,6 +207,9 @@ impl<'a> ServiceBuilder<'a> {
         let pool_service =
             PoolService::new(indexer_config.index_tx_pool, shared.async_handle().clone());
 
+        // Note: Regular Indexer + archive mode validation is done earlier in
+        // Launcher::validate_archive_mode(), which provides graceful error handling.
+
         if self.config.indexer_enable() {
             // Init indexer service.
             let mut indexer = IndexerService::new(
@@ -232,7 +235,7 @@ impl<'a> ServiceBuilder<'a> {
         }
 
         if self.config.rich_indexer_enable() {
-            // Init rich-indexer service
+            // Init rich-indexer service.
             let mut rich_indexer = RichIndexerService::new(
                 ckb_secondary_db,
                 pool_service,
@@ -245,14 +248,29 @@ impl<'a> ServiceBuilder<'a> {
             }
 
             let rich_indexer_handle = rich_indexer.async_handle();
-            let rich_indexer_methods = RichIndexerRpcImpl::new(rich_indexer_handle);
+            let rich_indexer_methods = RichIndexerRpcImpl::new(rich_indexer_handle.clone());
             self = set_rpc_module_methods!(
                 self,
                 "RichIndexer",
                 rich_indexer_enable,
                 add_rich_indexer_rpc_methods,
                 rich_indexer_methods
-            )
+            );
+
+            // Archive module requires RichIndexer, so set it up here.
+            if self.config.archive_enable() {
+                let archive_methods = ArchiveRpcImpl {
+                    shared: shared.clone(),
+                    rich_indexer_handle,
+                };
+                self = set_rpc_module_methods!(
+                    self,
+                    "Archive",
+                    archive_enable,
+                    add_archive_rpc_methods,
+                    archive_methods
+                );
+            }
         }
         self
     }

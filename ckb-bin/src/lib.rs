@@ -141,12 +141,13 @@ fn run_app_inner(
         cli::CMD_STATS => subcommand::stats(setup.stats(matches)?, handle.clone()),
         cli::CMD_RESET_DATA => subcommand::reset_data(setup.reset_data(matches)?),
         cli::CMD_MIGRATE => subcommand::migrate(setup.migrate(matches)?),
+        cli::CMD_ARCHIVE_MIGRATE => subcommand::archive_migrate(setup.archive_migrate(matches)?),
         #[cfg(not(target_os = "windows"))]
         cli::CMD_DAEMON => subcommand::daemon(setup.daemon(matches)?),
         _ => unreachable!(),
     };
 
-    if matches!(cmd, cli::CMD_RUN) {
+    if matches!(cmd, cli::CMD_RUN) && ret.is_ok() {
         handle.drop_guard();
 
         tokio::task::block_in_place(|| {

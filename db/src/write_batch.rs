@@ -41,6 +41,23 @@ impl RocksDBWriteBatch {
         self.inner.delete_cf(cf, key).map_err(internal_error)
     }
 
+    /// Write bytes to the default column family.
+    pub fn put_default<K, V>(&mut self, key: K, value: V) -> Result<()>
+    where
+        K: AsRef<[u8]>,
+        V: AsRef<[u8]>,
+    {
+        self.inner.put(key, value).map_err(internal_error)
+    }
+
+    /// Delete a key from the default column family.
+    pub fn delete_default<K>(&mut self, key: K) -> Result<()>
+    where
+        K: AsRef<[u8]>,
+    {
+        self.inner.delete(key).map_err(internal_error)
+    }
+
     /// Remove database entries from start key to end key.
     ///
     /// Removes the database entries in the range ["begin_key", "end_key"), i.e.,

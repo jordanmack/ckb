@@ -212,6 +212,10 @@ cell_data_cache_size       = 128
 block_proposals_cache_size = 30
 block_tx_hashes_cache_size = 30
 block_uncles_cache_size    = 30
+# Enable archive mode to preserve historical cell state for queries at past block heights.
+# WARNING: Archive mode requires significantly more disk space (~230GB additional for mainnet).
+# Changing this setting after initial sync requires running: ckb archive-migrate --to-archive (or --to-pruning).
+archive_enable             = false
 
 # [notify]
 # # Execute command when the new tip block changes, first arg is block hash.

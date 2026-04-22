@@ -212,6 +212,31 @@ pub struct MigrateArgs {
     pub include_background: bool,
 }
 
+/// Migration direction for archive mode conversion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveMigrateAction {
+    /// Convert from pruning mode to archive mode.
+    ToArchive,
+    /// Convert from archive mode to pruning mode.
+    ToPruning,
+    /// Resume an interrupted migration.
+    Resume,
+    /// Display current status.
+    Status,
+    /// Abandon an interrupted migration.
+    Abandon,
+}
+
+/// Parsed command line arguments for `ckb archive-migrate`.
+pub struct ArchiveMigrateArgs {
+    /// The parsed `ckb.toml`.
+    pub config: Box<CKBAppConfig>,
+    /// The migration action to perform.
+    pub action: ArchiveMigrateAction,
+    /// Run without interactive confirmation prompt.
+    pub force: bool,
+}
+
 impl CustomizeSpec {
     /// No specified parameters for chain spec.
     pub fn is_unset(&self) -> bool {

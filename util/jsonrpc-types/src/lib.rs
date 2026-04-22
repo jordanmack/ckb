@@ -1,5 +1,6 @@
 //! Wrappers for JSON serialization.
 mod alert;
+mod archive;
 mod block_template;
 mod blockchain;
 mod bytes;
@@ -23,6 +24,10 @@ mod uints;
 mod tests;
 
 pub use self::alert::{Alert, AlertId, AlertMessage, AlertPriority};
+pub use self::archive::{
+    CellLifecycleCount, CellWithLifecycle, ConsumedBlockRange, LifecycleFilter,
+    LifecyclePagination, LifecycleSearchKey, TransactionLifecycleCount,
+};
 pub use self::block_template::{
     BlockTemplate, CellbaseTemplate, TransactionTemplate, UncleTemplate,
 };
@@ -56,9 +61,10 @@ pub use self::subscription::Topic;
 pub use self::uints::{Uint32, Uint64, Uint128};
 pub use ckb_types::core::RationalU256;
 pub use indexer::{
-    IndexerCell, IndexerCellType, IndexerCellsCapacity, IndexerOrder, IndexerPagination,
-    IndexerRange, IndexerScriptType, IndexerSearchKey, IndexerSearchKeyFilter, IndexerSearchMode,
-    IndexerTip, IndexerTx, IndexerTxWithCell, IndexerTxWithCells,
+    IndexerCell, IndexerCellLite, IndexerCellType, IndexerCellsCapacity, IndexerCellsCapacityLite,
+    IndexerCellsCount, IndexerOrder, IndexerPagination, IndexerRange, IndexerScriptType,
+    IndexerSearchKey, IndexerSearchKeyFilter, IndexerSearchKeyLite, IndexerSearchMode, IndexerTip,
+    IndexerTransactionsCount, IndexerTx, IndexerTxLite, IndexerTxWithCell, IndexerTxWithCells,
 };
 pub use primitive::{
     AsEpochNumberWithFraction, BlockNumber, Capacity, Cycle, EpochNumber, EpochNumberWithFraction,

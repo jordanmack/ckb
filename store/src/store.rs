@@ -8,9 +8,9 @@ use ckb_db_schema::{
     COLUMN_BLOCK_BODY, COLUMN_BLOCK_EPOCH, COLUMN_BLOCK_EXT, COLUMN_BLOCK_EXTENSION,
     COLUMN_BLOCK_FILTER, COLUMN_BLOCK_FILTER_HASH, COLUMN_BLOCK_HEADER, COLUMN_BLOCK_PROPOSAL_IDS,
     COLUMN_BLOCK_UNCLE, COLUMN_CELL, COLUMN_CELL_DATA, COLUMN_CELL_DATA_HASH,
-    COLUMN_CHAIN_ROOT_MMR, COLUMN_EPOCH, COLUMN_INDEX, COLUMN_META, COLUMN_TRANSACTION_INFO,
-    COLUMN_UNCLES, Col, META_CURRENT_EPOCH_KEY, META_LATEST_BUILT_FILTER_DATA_KEY,
-    META_TIP_HEADER_KEY,
+    COLUMN_CELL_LIFECYCLE, COLUMN_CHAIN_ROOT_MMR, COLUMN_EPOCH, COLUMN_INDEX, COLUMN_META,
+    COLUMN_TRANSACTION_INFO, COLUMN_UNCLES, Col, META_CURRENT_EPOCH_KEY,
+    META_LATEST_BUILT_FILTER_DATA_KEY, META_TIP_HEADER_KEY,
 };
 use ckb_freezer::Freezer;
 use ckb_types::{
@@ -349,7 +349,75 @@ pub trait ChainStore: Send + Sync + Sized {
         })
     }
 
-    /// TODO(doc): @quake
+    /// Get cell at a specific block height (archive mode). No snapshot needed since historical data is immutable.
+    fn get_cell_at_height(&self, out_point: &OutPoint, height: BlockNumber) -> Option<CellMeta> {
+        // Get lifecycle data first to check if cell was live at this height.
+        let lifecycle = self.get_cell_lifecycle(out_point)?;
+
+        let created_at: u64 = lifecycle.created_at_height().into();
+        let consumed_at: u64 = lifecycle.consumed_at_height().into();
+
+        // Check if cell was live at the given height.
+        // Cell is live if: created_at <= height AND (consumed_at == MAX OR height < consumed_at)
+        let was_live = created_at <= height && (consumed_at == u64::MAX || height < consumed_at);
+
+        if !was_live {
+            return None;
+        }
+
+        // Cell was live at this height, return its data.
+        let key = out_point.to_cell_key();
+        self.get(COLUMN_CELL, &key).map(|slice| {
+            let reader = packed::CellEntryReader::from_slice_should_be_ok(slice.as_ref());
+            build_cell_meta_from_reader(out_point.clone(), reader)
+        })
+    }
+
+    /// Get cell data at a specific block height (archive mode).
+    fn get_cell_data_at_height(
+        &self,
+        out_point: &OutPoint,
+        height: BlockNumber,
+    ) -> Option<(Bytes, packed::Byte32)> {
+        // Get lifecycle data first to check if cell was live at this height.
+        let lifecycle = self.get_cell_lifecycle(out_point)?;
+
+        let created_at: u64 = lifecycle.created_at_height().into();
+        let consumed_at: u64 = lifecycle.consumed_at_height().into();
+
+        // Check if cell was live at the given height.
+        let was_live = created_at <= height && (consumed_at == u64::MAX || height < consumed_at);
+
+        if !was_live {
+            return None;
+        }
+
+        // Cell was live at this height, return its data.
+        let key = out_point.to_cell_key();
+        self.get(COLUMN_CELL_DATA, &key).map(|slice| {
+            if !slice.as_ref().is_empty() {
+                let reader = packed::CellDataEntryReader::from_slice_should_be_ok(slice.as_ref());
+                let data = reader.output_data().into();
+                let data_hash = reader.output_data_hash().to_entity();
+                (data, data_hash)
+            } else {
+                (Bytes::new(), packed::Byte32::zero())
+            }
+        })
+    }
+
+    /// Check if cell was live at a specific block height (archive mode).
+    fn have_cell_at_height(&self, out_point: &OutPoint, height: BlockNumber) -> bool {
+        if let Some(lifecycle) = self.get_cell_lifecycle(out_point) {
+            let created_at: u64 = lifecycle.created_at_height().into();
+            let consumed_at: u64 = lifecycle.consumed_at_height().into();
+            created_at <= height && (consumed_at == u64::MAX || height < consumed_at)
+        } else {
+            false
+        }
+    }
+
+    /// Gets cell data with out_point.
     fn get_cell_data(&self, out_point: &OutPoint) -> Option<(Bytes, packed::Byte32)> {
         let key = out_point.to_cell_key();
         if let Some(cache) = self.cache() {
@@ -402,6 +470,14 @@ pub trait ChainStore: Send + Sync + Sized {
         } else {
             ret
         }
+    }
+
+    /// Gets cell lifecycle data for archive mode queries.
+    /// Returns None if lifecycle data doesn't exist (non-archive mode or cell not found).
+    fn get_cell_lifecycle(&self, out_point: &OutPoint) -> Option<packed::CellLifecycle> {
+        self.get(COLUMN_CELL_LIFECYCLE, out_point.as_slice()).map(|slice| {
+            packed::CellLifecycleReader::from_slice_should_be_ok(slice.as_ref()).to_entity()
+        })
     }
 
     /// Gets current epoch ext

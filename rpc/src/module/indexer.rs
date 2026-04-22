@@ -1,9 +1,10 @@
+use crate::context::get_query_height;
 use crate::error::RPCError;
 use async_trait::async_trait;
 use ckb_indexer::IndexerHandle;
 use ckb_jsonrpc_types::{
-    IndexerCell, IndexerCellsCapacity, IndexerOrder, IndexerPagination, IndexerSearchKey,
-    IndexerTip, IndexerTx, JsonBytes, Uint32,
+    IndexerCell, IndexerCellsCapacity, IndexerOrder, IndexerPagination, IndexerRange,
+    IndexerSearchKey, IndexerSearchKeyFilter, IndexerTip, IndexerTx, JsonBytes, Uint32,
 };
 use jsonrpc_core::Result;
 use jsonrpc_utils::rpc;
@@ -892,6 +893,31 @@ impl IndexerRpcImpl {
     pub fn new(handle: IndexerHandle) -> Self {
         IndexerRpcImpl { handle }
     }
+
+    /// Apply historical query height to search key by injecting/modifying block_range filter.
+    fn apply_query_height(&self, mut search_key: IndexerSearchKey) -> IndexerSearchKey {
+        if let Some(query_height) = get_query_height() {
+            // Query height is exclusive upper bound, so we use query_height + 1.
+            let max_block = query_height + 1;
+
+            let filter = search_key.filter.get_or_insert_with(IndexerSearchKeyFilter::default);
+
+            match &filter.block_range {
+                None => {
+                    // No existing block_range, set it to [0, query_height + 1).
+                    filter.block_range = Some(IndexerRange::new(0u64, max_block));
+                }
+                Some(existing) => {
+                    // Existing block_range, intersect with query height.
+                    let existing_end: u64 = existing.end().into();
+                    let new_end = existing_end.min(max_block);
+                    let start: u64 = existing.start().into();
+                    filter.block_range = Some(IndexerRange::new(start, new_end));
+                }
+            }
+        }
+        search_key
+    }
 }
 
 #[async_trait]
@@ -909,6 +935,9 @@ impl IndexerRpc for IndexerRpcImpl {
         limit: Uint32,
         after: Option<JsonBytes>,
     ) -> Result<IndexerPagination<IndexerCell>> {
+        // Apply query height to search key for block_range filtering.
+        let search_key = self.apply_query_height(search_key);
+
         self.handle
             .get_cells(search_key, order, limit, after)
             .map_err(|e| RPCError::custom(RPCError::Indexer, e))
@@ -921,6 +950,7 @@ impl IndexerRpc for IndexerRpcImpl {
         limit: Uint32,
         after: Option<JsonBytes>,
     ) -> Result<IndexerPagination<IndexerTx>> {
+        let search_key = self.apply_query_height(search_key);
         self.handle
             .get_transactions(search_key, order, limit, after)
             .map_err(|e| RPCError::custom(RPCError::Indexer, e))
@@ -930,6 +960,7 @@ impl IndexerRpc for IndexerRpcImpl {
         &self,
         search_key: IndexerSearchKey,
     ) -> Result<Option<IndexerCellsCapacity>> {
+        let search_key = self.apply_query_height(search_key);
         self.handle
             .get_cells_capacity(search_key)
             .map_err(|e| RPCError::custom(RPCError::Indexer, e))

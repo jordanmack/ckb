@@ -23,7 +23,7 @@ pub struct RichIndexerService {
 }
 
 impl RichIndexerService {
-    /// Construct new RichIndexerService instance
+    /// Construct new RichIndexerService instance.
     pub fn new(
         ckb_db: SecondaryDB,
         pool_service: PoolService,
@@ -95,6 +95,10 @@ impl RichIndexerService {
     /// The returned handle can be used to get data from rich-indexer,
     /// and can be cloned to allow moving the Handle to other threads.
     pub fn async_handle(&self) -> AsyncRichIndexerHandle {
-        AsyncRichIndexerHandle::new(self.store.clone(), self.sync.pool(), self.request_limit)
+        AsyncRichIndexerHandle::new(
+            self.store.clone(),
+            self.sync.pool(),
+            self.request_limit,
+        )
     }
 }

@@ -1,3 +1,4 @@
+use crate::context::get_query_height;
 use crate::error::RPCError;
 use crate::util::FeeRateCollector;
 use async_trait::async_trait;
@@ -1616,6 +1617,48 @@ pub trait ChainRpc {
     /// ```
     #[rpc(name = "get_fee_rate_statistics")]
     fn get_fee_rate_statistics(&self, target: Option<Uint64>) -> Result<Option<FeeRateStatistics>>;
+
+    /// Sets the block height context for archive node queries within a batch request.
+    ///
+    /// **Important**: This method only works within JSON-RPC batch requests and must be
+    /// the first call in the batch. When used, subsequent RPC methods in the same batch
+    /// will query historical state at the specified block height.
+    ///
+    /// This method requires archive mode to be enabled on the node. Archive mode preserves
+    /// historical cell state, allowing queries at past block heights.
+    ///
+    /// ## Params
+    ///
+    /// * `block_number` - The block height at which to query historical state.
+    ///
+    /// ## Returns
+    ///
+    /// Returns `true` if the height context was successfully set. Returns an error if:
+    /// - Archive mode is not enabled on this node.
+    /// - The block number exceeds the current tip.
+    /// - This method is called outside a batch request or not as the first call.
+    ///
+    /// ## Examples
+    ///
+    /// Batch Request (note: must be used as first call in a batch)
+    ///
+    /// ```text
+    /// [
+    ///   {"id": 1, "jsonrpc": "2.0", "method": "set_block_height", "params": ["0x1000"]},
+    ///   {"id": 2, "jsonrpc": "2.0", "method": "get_live_cell", "params": [...]}
+    /// ]
+    /// ```
+    ///
+    /// Batch Response
+    ///
+    /// ```text
+    /// [
+    ///   {"id": 1, "jsonrpc": "2.0", "result": true},
+    ///   {"id": 2, "jsonrpc": "2.0", "result": {"cell": {...}, "status": "live"}}
+    /// ]
+    /// ```
+    #[rpc(name = "set_block_height")] // noexample (batch-only method)
+    fn set_block_height(&self, block_number: BlockNumber) -> Result<bool>;
 }
 
 #[derive(Clone)]
@@ -1652,6 +1695,16 @@ impl ChainRpc for ChainRpcImpl {
             Some(block_hash) => block_hash,
             None => return Ok(None),
         };
+
+        // Historical queries should not see blocks after the query height.
+        // Return None here to prevent the "block in index but not in database"
+        // error below from triggering incorrectly - the block exists, it's just
+        // not visible at the specified historical height.
+        if let Some(query_height) = get_query_height() {
+            if block_number.value() > query_height {
+                return Ok(None);
+            }
+        }
 
         let ret = self.get_block_by_hash(&snapshot, &block_hash, verbosity, with_cycles);
         if ret == Ok(None) {
@@ -1827,6 +1880,34 @@ impl ChainRpc for ChainRpcImpl {
         with_data: bool,
         include_tx_pool: Option<bool>,
     ) -> Result<CellWithStatus> {
+        // Check for historical query context from set_block_height.
+        // Archive mode is already validated in server.rs validate_set_block_height().
+        if let Some(height) = get_query_height() {
+            // Query cell at the specified historical height.
+            let store = self.shared.store();
+            let out_point_packed: packed::OutPoint = out_point.into();
+            let cell_status = match store.get_cell_at_height(&out_point_packed, height) {
+                Some(mut cell_meta) => {
+                    // Cell was live at this height. Optionally load data.
+                    if with_data {
+                        if let Some((data, hash)) =
+                            store.get_cell_data_at_height(&out_point_packed, height)
+                        {
+                            cell_meta.mem_cell_data = Some(data);
+                            cell_meta.mem_cell_data_hash = Some(hash);
+                        }
+                    }
+                    CellStatus::Live(cell_meta)
+                }
+                None => {
+                    // Cell was not live at this height (either not created or already consumed).
+                    CellStatus::Unknown
+                }
+            };
+            return Ok(cell_status.into());
+        }
+
+        // Current state query (no historical height set).
         let cell_status: CellStatus = if include_tx_pool.unwrap_or_default() {
             self.shared
                 .tx_pool_controller()
@@ -2130,6 +2211,17 @@ impl ChainRpc for ChainRpcImpl {
         Ok(FeeRateCollector::new(self.shared.snapshot().as_ref())
             .statistics(target.map(Into::into)))
     }
+
+    fn set_block_height(&self, _block_number: BlockNumber) -> Result<bool> {
+        // This method should never be called directly. In HTTP batch requests, the batch
+        // handler extracts set_block_height calls and processes them specially (setting
+        // task-local context) without calling this method. If this method IS called, it
+        // means either the request was not in an HTTP batch, or it was not the first call,
+        // or it came from a TCP/WebSocket connection which doesn't support this feature.
+        Err(RPCError::invalid_params(
+            "set_block_height is only supported as the first call in an HTTP batch request.",
+        ))
+    }
 }
 
 impl ChainRpcImpl {
@@ -2141,6 +2233,14 @@ impl ChainRpcImpl {
         let snapshot = self.shared.snapshot();
 
         if let Some(tx_info) = snapshot.get_transaction_info(&tx_hash) {
+            // Check for historical query context from set_block_height.
+            if let Some(query_height) = get_query_height() {
+                if tx_info.block_number > query_height {
+                    // Transaction is after the query height, not visible.
+                    return Ok(TransactionWithStatus::with_unknown());
+                }
+            }
+
             let cycles = if tx_info.is_cellbase() {
                 None
             } else {
@@ -2189,6 +2289,14 @@ impl ChainRpcImpl {
     ) -> Result<TransactionWithStatus> {
         let snapshot = self.shared.snapshot();
         if let Some((tx, tx_info)) = snapshot.get_transaction_with_info(&tx_hash) {
+            // Check for historical query context from set_block_height.
+            if let Some(query_height) = get_query_height() {
+                if tx_info.block_number > query_height {
+                    // Transaction is after the query height, not visible.
+                    return Ok(TransactionWithStatus::with_unknown());
+                }
+            }
+
             let cycles = if tx_info.is_cellbase() {
                 None
             } else {
@@ -2240,6 +2348,17 @@ impl ChainRpcImpl {
     ) -> Result<Option<BlockResponse>> {
         if !snapshot.is_main_chain(block_hash) {
             return Ok(None);
+        }
+
+        // Check for historical query context from set_block_height.
+        if let Some(query_height) = get_query_height() {
+            // Get the block header to check its number.
+            if let Some(header) = snapshot.get_block_header(block_hash) {
+                if header.number() > query_height {
+                    // Block is after the query height, not visible.
+                    return Ok(None);
+                }
+            }
         }
 
         let verbosity = verbosity

@@ -21,6 +21,7 @@ ckb-types.workspace = true
 ckb-store.workspace = true
 ckb-chain-spec.workspace = true
 ckb-hash.workspace = true
+ckb-logger.workspace = true
 tempfile.workspace = true
 num_cpus.workspace = true
 

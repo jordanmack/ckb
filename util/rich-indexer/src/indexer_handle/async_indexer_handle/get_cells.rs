@@ -8,6 +8,7 @@ use ckb_jsonrpc_types::{
     IndexerCell, IndexerOrder, IndexerPagination, IndexerSearchKey, JsonBytes, Uint32,
 };
 use ckb_jsonrpc_types::{IndexerScriptType, IndexerSearchMode};
+use ckb_types::core::BlockNumber;
 use ckb_types::packed::{CellOutputBuilder, OutPointBuilder, ScriptBuilder};
 use ckb_types::prelude::*;
 use sql_builder::{SqlBuilder, name, name::SqlName};
@@ -15,12 +16,46 @@ use sqlx::{Row, any::AnyRow};
 
 impl AsyncRichIndexerHandle {
     /// Get cells
+    ///
+    /// When `query_height` is provided and `archive_mode` is enabled, this method
+    /// returns cells that were live at the specified block height, including cells
+    /// that have since been consumed (as long as they were consumed after the query height).
     pub async fn get_cells(
         &self,
         search_key: IndexerSearchKey,
         order: IndexerOrder,
         limit: Uint32,
         after: Option<JsonBytes>,
+    ) -> Result<IndexerPagination<IndexerCell>, Error> {
+        self.get_cells_internal(search_key, order, limit, after, None)
+            .await
+    }
+
+    /// Get cells with optional historical query height for archive mode.
+    ///
+    /// This is the archive-aware version of `get_cells()`. When `query_height` is provided
+    /// and `archive_mode` is enabled, it returns cells that were live at the specified
+    /// block height, including consumed cells that were live at that point.
+    pub async fn get_cells_at_height(
+        &self,
+        search_key: IndexerSearchKey,
+        order: IndexerOrder,
+        limit: Uint32,
+        after: Option<JsonBytes>,
+        query_height: Option<BlockNumber>,
+    ) -> Result<IndexerPagination<IndexerCell>, Error> {
+        self.get_cells_internal(search_key, order, limit, after, query_height)
+            .await
+    }
+
+    /// Internal implementation of get_cells with optional historical query.
+    async fn get_cells_internal(
+        &self,
+        search_key: IndexerSearchKey,
+        order: IndexerOrder,
+        limit: Uint32,
+        after: Option<JsonBytes>,
+        query_height: Option<BlockNumber>,
     ) -> Result<IndexerPagination<IndexerCell>, Error> {
         let limit = limit.value();
         if limit == 0 {
@@ -103,23 +138,68 @@ impl AsyncRichIndexerHandle {
                 .left()
                 .join(name!("script";"lock_script"))
                 .on("output.lock_script_id = lock_script.id"),
-        }
-        .and_where("output.is_spent = 0"); // live cells
+        };
 
-        // filter cells in pool
+        // Historical query: include consumed cells that were live at the query height.
+        // query_height is only Some when archive mode is enabled (validated by server).
+        // For historical queries, we need to:
+        // 1. Include cells that are currently live (is_spent = 0)
+        // 2. Include cells that were consumed AFTER the query height
+        // 3. Only include cells created at or before the query height
+        //
+        // The rich indexer already stores consumed cells with is_spent = 1.
+        // We derive the consumed block number by joining: input -> consumed_tx -> consumed_block.
+        let archive_query_height = if let Some(height) = query_height {
+            let height = height as i64;
+            // Add LEFT JOINs to get the consumed block number.
+            query_builder
+                .left()
+                .join("input")
+                .on("input.output_id = output.id")
+                .left()
+                .join(name!("ckb_transaction";"consumed_tx"))
+                .on("input.consumed_tx_id = consumed_tx.id")
+                .left()
+                .join(name!("block";"consumed_block"))
+                .on("consumed_tx.block_id = consumed_block.id");
+
+            // Filter: cell was created at or before the query height (bound parameter).
+            query_builder.and_where(format!("block.block_number <= ${}", param_index));
+            param_index += 1;
+
+            // Filter: cell is live OR was consumed after the query height (bound parameter).
+            // For live cells: is_spent = 0, consumed_block.block_number is NULL.
+            // For consumed cells at query time: consumed_block.block_number > query_height.
+            query_builder.and_where(format!(
+                "(output.is_spent = 0 OR consumed_block.block_number > ${})",
+                param_index
+            ));
+            param_index += 1;
+
+            Some(height)
+        } else {
+            // Standard query: only live cells.
+            query_builder.and_where("output.is_spent = 0");
+            None
+        };
+
+        // Filter cells in pool - only for current-state queries, not historical queries.
+        // Historical queries should not be affected by current mempool state.
         let mut dead_cells = Vec::new();
-        if let Some(pool) = self
-            .pool
-            .as_ref()
-            .map(|pool| pool.read().expect("acquire lock"))
-        {
-            dead_cells = pool
-                .dead_cells()
-                .map(|out_point| {
-                    let tx_hash: H256 = out_point.tx_hash().into();
-                    (tx_hash.as_bytes().to_vec(), out_point.index().into())
-                })
-                .collect::<Vec<(_, u32)>>()
+        if query_height.is_none() {
+            if let Some(pool) = self
+                .pool
+                .as_ref()
+                .map(|pool| pool.read().expect("acquire lock"))
+            {
+                dead_cells = pool
+                    .dead_cells()
+                    .map(|out_point| {
+                        let tx_hash: H256 = out_point.tx_hash().into();
+                        (tx_hash.as_bytes().to_vec(), out_point.index().into())
+                    })
+                    .collect::<Vec<(_, u32)>>()
+            }
         }
         if !dead_cells.is_empty() {
             let placeholders = dead_cells
@@ -137,7 +217,9 @@ impl AsyncRichIndexerHandle {
         if let Some(after) = after {
             let after = decode_i64(after.as_bytes())?;
             match order {
-                IndexerOrder::Asc => query_builder.and_where_gt("output.id", after),
+                IndexerOrder::Asc => {
+                    query_builder.and_where_gt("output.id", after)
+                }
                 IndexerOrder::Desc => query_builder.and_where_lt("output.id", after),
             };
         }
@@ -150,7 +232,9 @@ impl AsyncRichIndexerHandle {
         );
 
         match order {
-            IndexerOrder::Asc => query_builder.order_by("output.id", false),
+            IndexerOrder::Asc => {
+                query_builder.order_by("output.id", false)
+            }
             IndexerOrder::Desc => query_builder.order_by("output.id", true),
         };
         query_builder.limit(limit);
@@ -186,12 +270,23 @@ impl AsyncRichIndexerHandle {
                 }
             },
         }
+        // Bind archive mode height parameters (must match placeholder order after script params).
+        if let Some(height) = archive_query_height {
+            query = query.bind(height); // For block.block_number <= $N
+            query = query.bind(height); // For consumed_block.block_number > $N
+        }
+        if !dead_cells.is_empty() {
+            for (tx_hash, _) in dead_cells {
+                query = query.bind(tx_hash)
+            }
+        }
+        // Bind filter parameters (must come after archive and dead_cells bindings).
         if let Some(filter) = search_key.filter.as_ref() {
             if let Some(script) = filter.script.as_ref() {
                 query = query
                     .bind(script.code_hash.as_bytes())
                     .bind(script.hash_type as i16);
-                // Default prefix search
+                // Default prefix search.
                 query = query
                     .bind(script.args.as_bytes())
                     .bind(get_binary_upper_boundary(script.args.as_bytes()))
@@ -216,11 +311,6 @@ impl AsyncRichIndexerHandle {
                         }
                     },
                 }
-            }
-        }
-        if !dead_cells.is_empty() {
-            for (tx_hash, _) in dead_cells {
-                query = query.bind(tx_hash)
             }
         }
 

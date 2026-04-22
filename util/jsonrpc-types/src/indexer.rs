@@ -103,7 +103,7 @@ impl Default for IndexerSearchMode {
 /// | ["0x0", "0x2"]           |          [0, 2)              |
 /// | ["0x0", "0x174876e801"]  |          [0, 100000000001)   |
 ///
-#[derive(Deserialize, Default, JsonSchema)]
+#[derive(Clone, Deserialize, Default, JsonSchema)]
 #[serde(transparent)]
 pub struct IndexerRange {
     inner: [Uint64; 2],
@@ -151,7 +151,7 @@ pub struct IndexerSearchKeyFilter {
 }
 
 /// ScriptType `Lock` | `Type`
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum IndexerScriptType {
     /// Lock
@@ -175,6 +175,70 @@ pub enum IndexerOrder {
 pub struct IndexerCellsCapacity {
     /// total capacity
     pub capacity: Capacity,
+    /// indexed tip block hash
+    pub block_hash: H256,
+    /// indexed tip block number
+    pub block_number: BlockNumber,
+}
+
+/// Cells count
+#[derive(Serialize, JsonSchema)]
+pub struct IndexerCellsCount {
+    /// total count of cells matching the query
+    pub count: Uint64,
+    /// indexed tip block hash
+    pub block_hash: H256,
+    /// indexed tip block number
+    pub block_number: BlockNumber,
+}
+
+/// Transactions count
+#[derive(Serialize, JsonSchema)]
+pub struct IndexerTransactionsCount {
+    /// total count of distinct transactions matching the query
+    pub count: Uint64,
+    /// indexed tip block hash
+    pub block_hash: H256,
+    /// indexed tip block number
+    pub block_number: BlockNumber,
+}
+
+/// Simplified search key for lite indexer methods.
+///
+/// Only supports exact script matching with no filters or search mode options.
+#[derive(Deserialize, JsonSchema)]
+pub struct IndexerSearchKeyLite {
+    /// script to search for (exact match only)
+    pub script: Script,
+    /// script type
+    pub script_type: IndexerScriptType,
+}
+
+/// Simplified live cell result for lite queries.
+#[derive(Serialize, JsonSchema)]
+pub struct IndexerCellLite {
+    /// reference to a cell via transaction hash and output index
+    pub out_point: OutPoint,
+    /// cell capacity in shannons
+    pub capacity: Capacity,
+}
+
+/// Simplified transaction result for lite queries.
+#[derive(Serialize, JsonSchema)]
+pub struct IndexerTxLite {
+    /// transaction hash
+    pub tx_hash: H256,
+    /// the number of the transaction committed in the block
+    pub block_number: BlockNumber,
+}
+
+/// Simplified cells capacity result for lite queries.
+#[derive(Serialize, JsonSchema)]
+pub struct IndexerCellsCapacityLite {
+    /// total capacity in shannons
+    pub capacity: Capacity,
+    /// total count of live cells
+    pub cells_count: Uint64,
     /// indexed tip block hash
     pub block_hash: H256,
     /// indexed tip block number

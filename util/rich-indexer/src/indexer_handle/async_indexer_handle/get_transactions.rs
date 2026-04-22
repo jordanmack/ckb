@@ -8,17 +8,47 @@ use ckb_jsonrpc_types::{
     IndexerTxWithCells,
 };
 use ckb_jsonrpc_types::{IndexerOrder, IndexerPagination, IndexerSearchKey, JsonBytes, Uint32};
+use ckb_types::core::BlockNumber;
 use sql_builder::{SqlBuilder, name, name::SqlName};
 use sqlx::{Row, Transaction, any::Any};
 
 impl AsyncRichIndexerHandle {
-    /// Get transactions
+    /// Get transactions.
     pub async fn get_transactions(
+        &self,
+        search_key: IndexerSearchKey,
+        order: IndexerOrder,
+        limit: Uint32,
+        after: Option<JsonBytes>,
+    ) -> Result<IndexerPagination<IndexerTx>, Error> {
+        self.get_transactions_internal(search_key, order, limit, after, None)
+            .await
+    }
+
+    /// Get transactions with optional historical query height for archive mode.
+    ///
+    /// When `query_height` is provided and `archive_mode` is enabled, this method
+    /// returns only transactions that were included in blocks up to the specified height.
+    pub async fn get_transactions_at_height(
+        &self,
+        search_key: IndexerSearchKey,
+        order: IndexerOrder,
+        limit: Uint32,
+        after: Option<JsonBytes>,
+        query_height: Option<BlockNumber>,
+    ) -> Result<IndexerPagination<IndexerTx>, Error> {
+        self.get_transactions_internal(search_key, order, limit, after, query_height)
+            .await
+    }
+
+    /// Internal implementation of get_transactions with optional historical query.
+    async fn get_transactions_internal(
         &self,
         mut search_key: IndexerSearchKey,
         order: IndexerOrder,
         limit: Uint32,
         after: Option<JsonBytes>,
+        query_height: Option<BlockNumber>,
     ) -> Result<IndexerPagination<IndexerTx>, Error> {
         let limit = limit.value();
         if limit == 0 {
@@ -60,6 +90,7 @@ impl AsyncRichIndexerHandle {
                     limit,
                     last_cursor,
                     &mut tx,
+                    query_height,
                 )
                 .await?;
 
@@ -105,6 +136,7 @@ impl AsyncRichIndexerHandle {
                     limit,
                     after,
                     &mut tx,
+                    query_height,
                 )
                 .await?;
 
@@ -149,6 +181,7 @@ pub async fn get_tx_with_cell(
     limit: u32,
     last_cursor: Option<(i64, i32)>,
     tx: &mut Transaction<'_, Any>,
+    query_height: Option<BlockNumber>,
 ) -> Result<Vec<(i64, u64, u32, Vec<u8>, u16, u32)>, Error> {
     let sql_union = build_tx_with_cell_union_sub_query(db_driver, &search_key)?;
 
@@ -165,6 +198,11 @@ pub async fn get_tx_with_cell(
             query_builder.and_where_ge("block.block_number", block_range.start());
             query_builder.and_where_lt("block.block_number", block_range.end());
         }
+    }
+
+    // Archive mode historical query: only include transactions up to the query height.
+    if let Some(height) = query_height {
+        query_builder.and_where_le("block.block_number", height as i64);
     }
     if let Some((last, _)) = last_cursor {
         match order {
@@ -275,6 +313,7 @@ pub async fn get_tx_with_cells(
     limit: u32,
     after: Option<JsonBytes>,
     tx: &mut Transaction<'_, Any>,
+    query_height: Option<BlockNumber>,
 ) -> Result<Vec<(i64, u64, u32, Vec<u8>, Vec<(u16, u32)>)>, Error> {
     let sql_union = build_tx_with_cell_union_sub_query(db_driver, &search_key)?;
 
@@ -292,6 +331,12 @@ pub async fn get_tx_with_cells(
             query_builder.and_where_lt("block.block_number", block_range.end());
         }
     }
+
+    // Archive mode historical query: only include transactions up to the query height.
+    if let Some(height) = query_height {
+        query_builder.and_where_le("block.block_number", height as i64);
+    }
+
     let sql = query_builder
         .subquery()
         .map_err(|err| Error::DB(err.to_string()))?
@@ -429,6 +474,7 @@ pub async fn get_tx_with_cells(
     Ok(outputs)
 }
 
+/// Build a subquery returning (tx_id, io_type, io_index) from outputs and inputs via UNION ALL.
 fn build_tx_with_cell_union_sub_query(
     db_driver: DBDriver,
     search_key: &IndexerSearchKey,
@@ -443,7 +489,11 @@ fn build_tx_with_cell_union_sub_query(
         .field("output.output_index AS io_index");
     query_output_builder.join(format!(
         "{} AS query_script",
-        build_query_script_id_sql(db_driver, &search_key.script_search_mode, &mut param_index)?
+        build_query_script_id_sql(
+            db_driver,
+            &search_key.script_search_mode,
+            &mut param_index,
+        )?,
     ));
     match search_key.script_type {
         IndexerScriptType::Lock => {
@@ -471,12 +521,7 @@ fn build_tx_with_cell_union_sub_query(
             }
         }
     }
-    build_filter(
-        db_driver,
-        &mut query_output_builder,
-        search_key,
-        &mut param_index,
-    );
+    build_filter(db_driver, &mut query_output_builder, search_key, &mut param_index);
 
     // query inputs
     let mut query_input_builder = SqlBuilder::select_from("input");
@@ -489,7 +534,11 @@ fn build_tx_with_cell_union_sub_query(
         .on("output.id = input.output_id")
         .join(format!(
             "{} AS query_script",
-            build_query_script_id_sql(db_driver, &search_key.script_search_mode, &mut param_index)?
+            build_query_script_id_sql(
+                db_driver,
+                &search_key.script_search_mode,
+                &mut param_index,
+            )?,
         ));
     match search_key.script_type {
         IndexerScriptType::Lock => {
@@ -517,27 +566,21 @@ fn build_tx_with_cell_union_sub_query(
             }
         }
     }
-    build_filter(
-        db_driver,
-        &mut query_input_builder,
-        search_key,
-        &mut param_index,
-    );
+    build_filter(db_driver, &mut query_input_builder, search_key, &mut param_index);
 
-    let sql_query_input = query_input_builder
+    // UNION ALL both legs
+    let sql_input = query_input_builder
         .sql()
         .map_err(|err| Error::DB(err.to_string()))?
         .trim_end_matches(';')
         .to_string();
-
-    let sql_union = query_output_builder
-        .union_all(&sql_query_input)
+    let sql = query_output_builder
+        .union_all(&sql_input)
         .subquery()
         .map_err(|err| Error::DB(err.to_string()))?
         .trim_end_matches(';')
         .to_string();
-
-    Ok(sql_union)
+    Ok(sql)
 }
 
 fn build_filter(

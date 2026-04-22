@@ -12,11 +12,11 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-/// Tx index alias
+/// Tx index alias.
 pub type TxIndex = u32;
-/// Output index alias
+/// Output index alias.
 pub type OutputIndex = u32;
-/// Cell index alias
+/// Cell index alias.
 pub type CellIndex = u32;
 
 /// Cell type enum
@@ -27,35 +27,36 @@ pub enum CellType {
     Output,
 }
 
-/// +--------------+--------------------+--------------------------+
-/// | KeyPrefix::  | Key::              | Value::                  |
-/// +--------------+--------------------+--------------------------+
-/// | 0            | OutPoint           | Cell                     |
-/// | 32           | ConsumedOutPoint   | Cell                     | * rollback and prune
-/// | 64           | CellLockScript     | TxHash                   |
-/// | 96           | CellTypeScript     | TxHash                   |
-/// | 128          | TxLockScript       | TxHash                   |
-/// | 160          | TxTypeScript       | TxHash                   |
-/// | 192          | TxHash             | TransactionInputs        | * rollback and prune
-/// | 224          | Header             | Transactions             |
-/// +--------------+--------------------+--------------------------+
+/// +--------------+------------------------+--------------------------+
+/// | KeyPrefix::  | Key::                  | Value::                  |
+/// +--------------+------------------------+--------------------------+
+/// | 0            | OutPoint               | Cell                     |
+/// | 32           | ConsumedOutPoint       | Cell                     | * rollback and prune
+/// | 64           | CellLockScript         | TxHash                   |
+/// | 96           | CellTypeScript         | TxHash                   |
+/// | 128          | TxLockScript           | TxHash                   |
+/// | 160          | TxTypeScript           | TxHash                   |
+/// | 192          | TxHash                 | TransactionInputs        | * rollback and prune
+/// | 224          | Header                 | Transactions             |
+/// +--------------+------------------------+--------------------------+
+///
 /// Storage indexer key type enum
 pub enum Key<'a> {
-    /// OutPoint
+    /// OutPoint.
     OutPoint(&'a OutPoint),
-    /// Consumed OutPoint
+    /// Consumed OutPoint.
     ConsumedOutPoint(BlockNumber, &'a OutPoint),
-    /// LockScript
+    /// LockScript.
     CellLockScript(&'a Script, BlockNumber, TxIndex, OutputIndex),
-    /// TypeScript
+    /// TypeScript.
     CellTypeScript(&'a Script, BlockNumber, TxIndex, OutputIndex),
-    /// Tx LockScript, used by get_transactions
+    /// Tx LockScript, used by get_transactions.
     TxLockScript(&'a Script, BlockNumber, TxIndex, CellIndex, CellType),
-    /// Tx TypeScript, used by get_transactions
+    /// Tx TypeScript, used by get_transactions.
     TxTypeScript(&'a Script, BlockNumber, TxIndex, CellIndex, CellType),
-    /// Tx hash
+    /// Tx hash.
     TxHash(&'a Byte32),
-    /// (block_number, block_hash, txs_filtered)
+    /// (block_number, block_hash, txs_filtered).
     Header(BlockNumber, &'a Byte32, bool),
 }
 
@@ -74,21 +75,21 @@ pub enum Value<'a> {
 /// Key prefix
 #[repr(u8)]
 pub enum KeyPrefix {
-    /// OutPoint
+    /// OutPoint.
     OutPoint = 0,
-    /// Consumed OutPoint
+    /// Consumed OutPoint.
     ConsumedOutPoint = 32,
-    /// LockScript Cell
+    /// LockScript Cell.
     CellLockScript = 64,
-    /// TypeScript Cell
+    /// TypeScript Cell.
     CellTypeScript = 96,
-    /// LockScript Tx
+    /// LockScript Tx.
     TxLockScript = 128,
-    /// TypeScript Tx
+    /// TypeScript Tx.
     TxTypeScript = 160,
-    /// Tx Hash
+    /// Tx Hash.
     TxHash = 192,
-    /// Header
+    /// Header.
     Header = 224,
 }
 
@@ -270,22 +271,22 @@ pub struct DetailedLiveCell {
 /// Indexer store wrapper
 #[derive(Clone)]
 pub(crate) struct Indexer<S> {
-    /// storage
+    /// Storage backend.
     store: S,
-    /// number of blocks to keep for rollback and forking, for example:
-    /// keep_num: 100, current tip: 321, will prune ConsumedOutPoint / TxHash kv pair which block_number <= 221
+    /// Number of blocks to keep for rollback and forking, for example:
+    /// keep_num: 100, current tip: 321, will prune ConsumedOutPoint / TxHash kv pair which block_number <= 221.
     keep_num: u64,
-    /// prune interval
+    /// Prune interval.
     prune_interval: u64,
-    /// An optional overlay to index the pending txs in the ckb tx pool
-    /// currently only supports removals of dead cells from the pending txs
+    /// An optional overlay to index the pending txs in the ckb tx pool.
+    /// Currently only supports removals of dead cells from the pending txs.
     pool: Option<Arc<RwLock<Pool>>>,
-    /// custom filters
+    /// Custom filters.
     custom_filters: CustomFilters,
 }
 
 impl<S> Indexer<S> {
-    /// Construct new Indexer instance
+    /// Construct new Indexer instance.
     pub fn new(
         store: S,
         keep_num: u64,
@@ -372,12 +373,13 @@ where
                             tx_matched = true;
                         }
 
+                        let output_index: u32 = out_point.index().into();
                         batch.delete(
                             Key::CellLockScript(
                                 &output.lock(),
                                 generated_by_block_number,
                                 generated_by_tx_index,
-                                out_point.index().into(),
+                                output_index,
                             )
                             .into_vec(),
                         )?;
@@ -397,7 +399,7 @@ where
                                     &script,
                                     generated_by_block_number,
                                     generated_by_tx_index,
-                                    out_point.index().into(),
+                                    output_index,
                                 )
                                 .into_vec(),
                             )?;
@@ -411,8 +413,9 @@ where
                                 ),
                                 Value::TxHash(&tx_hash),
                             )?;
-                        };
+                        }
                         batch.delete(key_vec)?;
+                        // Store in ConsumedOutPoint for rollback support.
                         batch.put_kv(
                             Key::ConsumedOutPoint(block_number, &out_point),
                             stored_live_cell,
@@ -627,12 +630,14 @@ where
                             ) = Value::parse_cell_value(&stored_consumed_cell);
                             let input_index = input_index as u32;
 
+                            let out_point_index: u32 = out_point.index().into();
+                            // Restore live cell lock script index.
                             batch.put_kv(
                                 Key::CellLockScript(
                                     &output.lock(),
                                     generated_by_block_number,
                                     generated_by_tx_index,
-                                    out_point.index().into(),
+                                    out_point_index,
                                 ),
                                 Value::TxHash(&out_point.tx_hash()),
                             )?;
@@ -647,12 +652,13 @@ where
                                 .into_vec(),
                             )?;
                             if let Some(script) = output.type_().to_opt() {
+                                // Restore live cell type script index.
                                 batch.put_kv(
                                     Key::CellTypeScript(
                                         &script,
                                         generated_by_block_number,
                                         generated_by_tx_index,
-                                        out_point.index().into(),
+                                        out_point_index,
                                     ),
                                     Value::TxHash(&out_point.tx_hash()),
                                 )?;
@@ -667,7 +673,12 @@ where
                                     .into_vec(),
                                 )?;
                             }
+                            // Restore OutPoint from ConsumedOutPoint.
                             batch.put_kv(Key::OutPoint(&out_point), stored_consumed_cell)?;
+                            // Delete the ConsumedOutPoint entry since the cell is no longer consumed.
+                            batch.delete(
+                                Key::ConsumedOutPoint(block_number, &out_point).into_vec(),
+                            )?;
                         }
                     }
                 }
@@ -749,7 +760,7 @@ where
         )
     }
 
-    /// Prune useless data
+    /// Prune useless data.
     pub(crate) fn prune(&self) -> Result<(), Error> {
         let (tip_number, _tip_hash) = self.tip()?.expect("stored tip");
         let prune_number = self.keep_num + 1;

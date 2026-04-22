@@ -111,6 +111,7 @@
 #![allow(deprecated)]
 
 mod alert;
+mod archive;
 pub(crate) mod chain;
 mod debug;
 mod experiment;
@@ -124,6 +125,7 @@ mod subscription;
 mod test;
 
 pub(crate) use self::alert::AlertRpcImpl;
+pub(crate) use self::archive::ArchiveRpcImpl;
 pub(crate) use self::chain::ChainRpcImpl;
 pub(crate) use self::debug::DebugRpcImpl;
 pub(crate) use self::experiment::ExperimentRpcImpl;
@@ -137,6 +139,7 @@ pub(crate) use self::subscription::SubscriptionRpcImpl;
 pub(crate) use self::test::IntegrationTestRpcImpl;
 
 pub use self::alert::{AlertRpc, add_alert_rpc_methods, alert_rpc_doc};
+pub use self::archive::{ArchiveRpc, add_archive_rpc_methods, archive_rpc_doc};
 pub use self::chain::{ChainRpc, add_chain_rpc_methods, chain_rpc_doc};
 pub use self::debug::{DebugRpc, add_debug_rpc_methods, debug_rpc_doc};
 pub use self::experiment::{ExperimentRpc, add_experiment_rpc_methods, experiment_rpc_doc};

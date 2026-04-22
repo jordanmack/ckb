@@ -15,6 +15,7 @@ ckb-network.workspace = true
 ckb-notify.workspace = true
 ckb-shared.workspace = true
 ckb-store.workspace = true
+ckb-db-schema.workspace = true
 ckb-sync.workspace = true
 ckb-chain.workspace = true
 ckb-logger.workspace = true

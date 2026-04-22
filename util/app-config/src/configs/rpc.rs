@@ -17,6 +17,7 @@ pub enum Module {
     Debug,
     Indexer,
     RichIndexer,
+    Archive,
 }
 
 /// RPC config options.
@@ -118,5 +119,10 @@ impl Config {
     /// Checks whether the Rich Indexer module is enabled.
     pub fn rich_indexer_enable(&self) -> bool {
         self.modules.contains(&Module::RichIndexer)
+    }
+
+    /// Checks whether the Archive module is enabled.
+    pub fn archive_enable(&self) -> bool {
+        self.modules.contains(&Module::Archive)
     }
 }

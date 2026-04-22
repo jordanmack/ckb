@@ -1,6 +1,8 @@
 //! See [module](module/index.html) for the RPC methods documentation.
 
+pub mod context;
 pub(crate) mod error;
+pub(crate) mod height_aware;
 pub(crate) mod server;
 pub(crate) mod service_builder;
 pub(crate) mod util;

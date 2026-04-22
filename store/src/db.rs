@@ -10,7 +10,7 @@ use ckb_db::{
     DBPinnableSlice, RocksDB,
     iter::{DBIter, DBIterator, IteratorMode},
 };
-use ckb_db_schema::{CHAIN_SPEC_HASH_KEY, Col, MIGRATION_VERSION_KEY};
+use ckb_db_schema::{CHAIN_SPEC_HASH_KEY, Col, META_ARCHIVE_MODE_KEY, MIGRATION_VERSION_KEY};
 use ckb_error::{Error, InternalErrorKind};
 use ckb_freezer::Freezer;
 use ckb_types::{
@@ -27,6 +27,7 @@ pub struct ChainDB {
     db: RocksDB,
     freezer: Option<Freezer>,
     cache: Arc<StoreCache>,
+    archive_mode: bool,
 }
 
 impl ChainStore for ChainDB {
@@ -75,6 +76,7 @@ impl ChainDB {
             db,
             freezer: None,
             cache: Arc::new(cache),
+            archive_mode: config.archive_enable,
         }
     }
 
@@ -85,7 +87,13 @@ impl ChainDB {
             db,
             freezer: Some(freezer),
             cache: Arc::new(cache),
+            archive_mode: config.archive_enable,
         }
+    }
+
+    /// Return whether archive mode is enabled from config.
+    pub fn archive_mode(&self) -> bool {
+        self.archive_mode
     }
 
     /// Return the inner RocksDB instance
@@ -118,12 +126,38 @@ impl ChainDB {
             .expect("db operation should be ok")
     }
 
+    /// Return the archive mode state from database.
+    /// Returns None if not set (fresh database).
+    pub fn get_archive_mode_state(&self) -> Option<bool> {
+        self.db
+            .get_pinned_default(META_ARCHIVE_MODE_KEY)
+            .expect("db operation should be ok")
+            .map(|raw| raw[0] != 0)
+    }
+
+    /// Set archive mode state in database.
+    pub fn set_archive_mode_state(&self, enabled: bool) -> Result<(), Error> {
+        self.db
+            .put_default(META_ARCHIVE_MODE_KEY, [if enabled { 1 } else { 0 }])
+    }
+
+    /// Check if there is an interrupted migration in progress.
+    /// Returns true if META_MIGRATION_STATUS_KEY exists in the database.
+    pub fn has_interrupted_migration(&self) -> bool {
+        use ckb_db_schema::META_MIGRATION_STATUS_KEY;
+        self.db
+            .get_pinned_default(META_MIGRATION_STATUS_KEY)
+            .expect("db operation should be ok")
+            .is_some()
+    }
+
     /// Set this snapshot at start of transaction
     pub fn begin_transaction(&self) -> StoreTransaction {
         StoreTransaction {
             inner: self.db.transaction(),
             freezer: self.freezer.clone(),
             cache: Arc::clone(&self.cache),
+            archive_mode: self.archive_mode,
         }
     }
 

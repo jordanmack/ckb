@@ -21,7 +21,7 @@ pub struct RichIndexerHandle {
 }
 
 impl RichIndexerHandle {
-    /// Construct new RichIndexerHandle instance
+    /// Construct new RichIndexerHandle instance.
     pub fn new(
         store: SQLXPool,
         pool: Option<Arc<RwLock<Pool>>>,

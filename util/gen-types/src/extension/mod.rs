@@ -1,5 +1,8 @@
 mod rust_core_traits;
 
+#[cfg(feature = "std")]
+pub mod cell_lifecycle;
+
 #[cfg(any(feature = "calc-hash", feature = "std"))]
 mod calc_hash;
 #[cfg(any(feature = "calc-hash", feature = "std"))]

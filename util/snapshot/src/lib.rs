@@ -25,6 +25,7 @@ use ckb_types::{
         cell::{CellChecker, CellProvider, CellStatus, HeaderChecker},
     },
     packed::{Byte32, HeaderDigest, OutPoint},
+    prelude::*,
     utilities::merkle_mountain_range::ChainRootMMR,
 };
 use std::hash::{Hash, Hasher};
@@ -232,6 +233,12 @@ impl CellProvider for Snapshot {
     fn cell(&self, out_point: &OutPoint, eager_load: bool) -> CellStatus {
         match self.get_cell(out_point) {
             Some(mut cell_meta) => {
+                // Check if consumed (archive mode). Return Unknown per v0.36.0 deprecation.
+                if let Some(lifecycle) = self.get_cell_lifecycle(out_point) {
+                    if lifecycle.is_consumed() {
+                        return CellStatus::Unknown;
+                    }
+                }
                 if eager_load {
                     if let Some((data, data_hash)) = self.get_cell_data(out_point) {
                         cell_meta.mem_cell_data = Some(data);
@@ -248,6 +255,10 @@ impl CellProvider for Snapshot {
 impl CellChecker for Snapshot {
     fn is_live(&self, out_point: &OutPoint) -> Option<bool> {
         if self.have_cell(out_point) {
+            // Check if consumed (archive mode only).
+            if let Some(lifecycle) = self.get_cell_lifecycle(out_point) {
+                return Some(lifecycle.is_live());
+            }
             Some(true)
         } else {
             None

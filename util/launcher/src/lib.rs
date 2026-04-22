@@ -178,6 +178,91 @@ impl Launcher {
         Ok(())
     }
 
+    fn validate_archive_mode(&self, shared: &Shared) -> Result<(), ExitCode> {
+        let store = shared.store();
+        let config_archive_mode = self.args.config.store.archive_enable;
+        let db_archive_mode = store.get_archive_mode_state();
+
+        // Check for interrupted migration first.
+        if store.has_interrupted_migration() {
+            eprintln!(
+                "Interrupted archive migration detected.\n\
+                 A previous migration was not completed. You must either:\n\
+                 - Resume the migration: ckb archive-migrate --resume\n\
+                 - Abandon the migration: ckb archive-migrate --abandon\n\
+                 - Check migration status: ckb archive-migrate --status\n\n\
+                 The node cannot start until the migration is completed or abandoned."
+            );
+            return Err(ExitCode::Config);
+        }
+
+        // Regular Indexer is not supported in archive mode due to pagination issues
+        // with dual-scan approach. Rich Indexer must be used instead.
+        if config_archive_mode
+            && (self.args.indexer || self.args.config.rpc.indexer_enable())
+        {
+            eprintln!(
+                "Regular Indexer is not supported in archive mode.\n\
+                 Use RichIndexer instead by updating ckb.toml:\n\
+                 [rpc] modules = [..., \"RichIndexer\"] (remove \"Indexer\")"
+            );
+            return Err(ExitCode::Config);
+        }
+
+        // Archive RPC module requires archive mode to be enabled.
+        if self.args.config.rpc.archive_enable() && !config_archive_mode {
+            eprintln!(
+                "Archive RPC module requires archive mode.\n\
+                 Enable archive mode by updating ckb.toml:\n\
+                 [store] archive_enable = true"
+            );
+            return Err(ExitCode::Config);
+        }
+
+        // Archive RPC module requires RichIndexer for get_cells_by_lifecycle queries.
+        if self.args.config.rpc.archive_enable() && !self.args.config.rpc.rich_indexer_enable() {
+            eprintln!(
+                "Archive RPC module requires RichIndexer.\n\
+                 Enable RichIndexer by updating ckb.toml:\n\
+                 [rpc] modules = [..., \"RichIndexer\", \"Archive\"]"
+            );
+            return Err(ExitCode::Config);
+        }
+
+        match db_archive_mode {
+            None => {
+                // Fresh database - write config state.
+                store
+                    .set_archive_mode_state(config_archive_mode)
+                    .expect("Failed to write archive mode state");
+                if config_archive_mode {
+                    info!("Initialized database in archive mode");
+                }
+                Ok(())
+            }
+            Some(db_mode) if db_mode == config_archive_mode => {
+                // Config matches database - OK.
+                Ok(())
+            }
+            Some(db_mode) => {
+                // Mismatch - ERROR.
+                let (current_mode, desired_mode) = if db_mode {
+                    ("archive", "pruning")
+                } else {
+                    ("pruning", "archive")
+                };
+                eprintln!(
+                    "Archive mode mismatch: config={}, database={}\n\
+                     The database is in {} mode but config specifies {} mode.\n\
+                     Archive mode cannot be changed after database initialization.\n\
+                     To change modes, run: ckb archive-migrate --to-{}",
+                    config_archive_mode, db_mode, current_mode, desired_mode, desired_mode
+                );
+                Err(ExitCode::Config)
+            }
+        }
+    }
+
     fn verify_genesis(&self, shared: &Shared) -> Result<(), ExitCode> {
         GenesisVerifier::new()
             .verify(shared.consensus())
@@ -221,6 +306,7 @@ impl Launcher {
         // Verify genesis every time starting node
         self.verify_genesis(&shared)?;
         self.check_spec(&shared)?;
+        self.validate_archive_mode(&shared)?;
 
         Ok((shared, pack))
     }
@@ -568,7 +654,12 @@ impl Launcher {
         builder.enable_subscription(shared.clone());
         let io_handler = builder.build();
 
-        let _rpc = RpcServer::new(rpc_config, io_handler, self.rpc_handle.clone());
+        let _rpc = RpcServer::new(
+            rpc_config,
+            io_handler,
+            self.rpc_handle.clone(),
+            Some(shared.clone()),
+        );
 
         if let Err(err) = self.start_onion_service(network_controller.clone()) {
             error!("Failed to start onion service: {}", err);

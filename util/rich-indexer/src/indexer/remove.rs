@@ -249,7 +249,7 @@ async fn script_exists_in_output(
     .map_err(|err| Error::DB(err.to_string()))?;
 
     // pg type is BOOLEAN
-    match row_lock.try_get::<bool, _>(0) {
+    match row_type.try_get::<bool, _>(0) {
         Ok(r) => Ok(r),
         // sqlite type is BIGINT
         Err(_) => Ok(row_type.get::<i64, _>(0) == 1),

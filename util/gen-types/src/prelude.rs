@@ -82,3 +82,6 @@ pub trait PackVec<T: Entity, I: Entity>: IntoIterator<Item = I> {
     /// Packs a vector of binary data into one binary data.
     fn pack(self) -> T;
 }
+
+#[cfg(feature = "std")]
+pub use crate::extension::cell_lifecycle::CellLifecycleExt;

@@ -7,8 +7,8 @@ use ckb_app_config::DBConfig;
 use ckb_db_schema::Col;
 use ckb_logger::info;
 use rocksdb::ops::{
-    CompactRangeCF, CreateCF, DropCF, GetColumnFamilys, GetPinned, GetPinnedCF, IterateCF, OpenCF,
-    Put, SetOptions, WriteOps,
+    CompactRangeCF, CreateCF, Delete, DropCF, GetColumnFamilys, GetPinned, GetPinnedCF, IterateCF,
+    OpenCF, Put, SetOptions, WriteOps,
 };
 use rocksdb::{
     BlockBasedIndexType, BlockBasedOptions, Cache, ColumnFamily, ColumnFamilyDescriptor,
@@ -186,6 +186,14 @@ impl RocksDB {
         V: AsRef<[u8]>,
     {
         self.inner.put(key, value).map_err(internal_error)
+    }
+
+    /// Delete a key from the default column family.
+    pub fn delete_default<K>(&self, key: K) -> Result<()>
+    where
+        K: AsRef<[u8]>,
+    {
+        self.inner.delete(key).map_err(internal_error)
     }
 
     /// Traverse database column with the given callback function.

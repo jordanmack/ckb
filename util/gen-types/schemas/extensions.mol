@@ -122,6 +122,13 @@ table CellDataEntry {
     output_data_hash:      Byte32,
 }
 
+// Cell lifecycle tracking for archive mode.
+// Uses u64::MAX as sentinel for "never consumed".
+struct CellLifecycle {
+    created_at_height:     Uint64,
+    consumed_at_height:    Uint64,
+}
+
 /* Types for Network/Relay */
 
 union RelayMessage {

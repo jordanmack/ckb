@@ -36,6 +36,10 @@ The crate `ckb-rpc`'s minimum supported rustc version is 1.71.1.
     * [Module Alert](#module-alert) [👉 OpenRPC spec](http://playground.open-rpc.org/?uiSchema[appBar][ui:title]=CKB-Alert&uiSchema[appBar][ui:splitView]=false&uiSchema[appBar][ui:examplesDropdown]=false&uiSchema[appBar][ui:logoUrl]=https://raw.githubusercontent.com/nervosnetwork/ckb-rpc-resources/develop/ckb-logo.jpg&schemaUrl=https://raw.githubusercontent.com/nervosnetwork/ckb-rpc-resources/develop/json/alert_rpc_doc.json)
 
         * [Method `send_alert`](#alert-send_alert)
+    * [Module Archive](#module-archive)
+
+        * [Method `get_cell_lifecycle`](#archive-get_cell_lifecycle)
+        * [Method `get_cells_by_lifecycle`](#archive-get_cells_by_lifecycle)
     * [Module Chain](#module-chain) [👉 OpenRPC spec](http://playground.open-rpc.org/?uiSchema[appBar][ui:title]=CKB-Chain&uiSchema[appBar][ui:splitView]=false&uiSchema[appBar][ui:examplesDropdown]=false&uiSchema[appBar][ui:logoUrl]=https://raw.githubusercontent.com/nervosnetwork/ckb-rpc-resources/develop/ckb-logo.jpg&schemaUrl=https://raw.githubusercontent.com/nervosnetwork/ckb-rpc-resources/develop/json/chain_rpc_doc.json)
 
         * [Method `get_block`](#chain-get_block)
@@ -61,6 +65,7 @@ The crate `ckb-rpc`'s minimum supported rustc version is 1.71.1.
         * [Method `estimate_cycles`](#chain-estimate_cycles)
         * [Method `get_fee_rate_statics`](#chain-get_fee_rate_statics)
         * [Method `get_fee_rate_statistics`](#chain-get_fee_rate_statistics)
+        * [Method `set_block_height`](#chain-set_block_height)
     * [Module Debug](#module-debug) [👉 OpenRPC spec](http://playground.open-rpc.org/?uiSchema[appBar][ui:title]=CKB-Debug&uiSchema[appBar][ui:splitView]=false&uiSchema[appBar][ui:examplesDropdown]=false&uiSchema[appBar][ui:logoUrl]=https://raw.githubusercontent.com/nervosnetwork/ckb-rpc-resources/develop/ckb-logo.jpg&schemaUrl=https://raw.githubusercontent.com/nervosnetwork/ckb-rpc-resources/develop/json/debug_rpc_doc.json)
 
         * [Method `jemalloc_profiling_dump`](#debug-jemalloc_profiling_dump)
@@ -156,9 +161,11 @@ The crate `ckb-rpc`'s minimum supported rustc version is 1.71.1.
     * [Type `CellInput`](#type-cellinput)
     * [Type `CellOutput`](#type-celloutput)
     * [Type `CellWithStatus`](#type-cellwithstatus)
+    * [Type `CellWithLifecycle`](#type-cellwithlifecycle)
     * [Type `CellbaseTemplate`](#type-cellbasetemplate)
     * [Type `ChainInfo`](#type-chaininfo)
     * [Type `Consensus`](#type-consensus)
+    * [Type `ConsumedBlockRange`](#type-consumedblockrange)
     * [Type `Cycle`](#type-cycle)
     * [Type `DaoWithdrawingCalculationKind`](#type-daowithdrawingcalculationkind)
     * [Type `DepType`](#type-deptype)
@@ -196,6 +203,9 @@ The crate `ckb-rpc`'s minimum supported rustc version is 1.71.1.
     * [Type `IndexerTxWithCell`](#type-indexertxwithcell)
     * [Type `IndexerTxWithCells`](#type-indexertxwithcells)
     * [Type `JsonBytes`](#type-jsonbytes)
+    * [Type `LifecycleFilter`](#type-lifecyclefilter)
+    * [Type `LifecyclePagination`](#type-lifecyclepagination)
+    * [Type `LifecycleSearchKey`](#type-lifecyclesearchkey)
     * [Type `LocalNode`](#type-localnode)
     * [Type `LocalNodeProtocol`](#type-localnodeprotocol)
     * [Type `MainLoggerConfig`](#type-mainloggerconfig)
@@ -314,6 +324,149 @@ Response
   "jsonrpc": "2.0",
   "result": null,
   "id": 42
+}
+```
+
+### Module `Archive`
+
+RPC module for archive mode cell lifecycle queries.
+
+These methods are only available when archive mode is enabled. They provide information about when cells were created and consumed, which is not available in standard (pruning) mode.
+
+<a id="archive-get_cell_lifecycle"></a>
+#### Method `get_cell_lifecycle`
+* `get_cell_lifecycle(out_point, with_data)`
+    * `out_point`: [`OutPoint`](#type-outpoint)
+    * `with_data`: `boolean` `|` `null`
+* result: [`CellWithLifecycle`](#type-cellwithlifecycle) `|` `null`
+
+Returns lifecycle information for a specific cell.
+
+This method queries the lifecycle data for a cell identified by its OutPoint.
+It returns when the cell was created and when it was consumed (if ever).
+
+###### Params
+
+* `out_point` - Reference to the cell via transaction hash and output index.
+* `with_data` - Whether to include the cell's data in the response. Optional, default is false.
+
+###### Returns
+
+If the cell exists, returns `CellWithLifecycle` containing the cell output and lifecycle information.
+Returns null if the cell never existed.
+
+###### Examples
+
+Request
+
+```json
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "method": "get_cell_lifecycle",
+  "params": [
+    {
+      "tx_hash": "0x...",
+      "index": "0x0"
+    },
+    true
+  ]
+}
+```
+
+Response
+
+```json
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "result": {
+    "out_point": {
+      "tx_hash": "0x...",
+      "index": "0x0"
+    },
+    "output": {
+      "capacity": "0x174876e800",
+      "lock": { "code_hash": "0x...", "hash_type": "type", "args": "0x..." },
+      "type": null
+    },
+    "output_data": "0x",
+    "created_block_number": "0x100",
+    "consumed_block_number": "0x200"
+  }
+}
+```
+
+<a id="archive-get_cells_by_lifecycle"></a>
+#### Method `get_cells_by_lifecycle`
+* `get_cells_by_lifecycle(search_key, order, limit, after)`
+    * `search_key`: [`LifecycleSearchKey`](#type-lifecyclesearchkey)
+    * `order`: `"asc"` `|` `"desc"` `|` `null`
+    * `limit`: [`Uint32`](#type-uint32) `|` `null`
+    * `after`: [`JsonBytes`](#type-jsonbytes) `|` `null`
+* result: [`LifecyclePagination`](#type-lifecyclepagination)
+
+Searches cells based on lifecycle criteria.
+
+This method searches for cells matching script and lifecycle filters.
+Unlike `get_cells`, this method can return consumed cells and filter by when cells were consumed.
+
+###### Params
+
+* `search_key` - Search criteria including script, filters, and options.
+* `order` - Sort order: "asc" or "desc". Optional, default is "asc".
+* `limit` - Maximum number of results. Optional, default is 100.
+* `after` - Pagination cursor from previous response.
+
+###### Returns
+
+`LifecyclePagination` containing an array of `CellWithLifecycle` matching the query and a cursor for the next page.
+
+###### Examples
+
+Request
+
+```json
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "method": "get_cells_by_lifecycle",
+  "params": [
+    {
+      "script": {
+        "code_hash": "0x...",
+        "hash_type": "type",
+        "args": "0x..."
+      },
+      "script_type": "lock",
+      "filter": {
+        "consumed_block_range": []
+      }
+    },
+    "asc",
+    "0x64"
+  ]
+}
+```
+
+Response
+
+```json
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "result": {
+    "objects": [
+      {
+        "out_point": { "tx_hash": "0x...", "index": "0x0" },
+        "output": { "capacity": "0x...", "lock": {...}, "type": null },
+        "output_data": null,
+        "created_block_number": "0x100",
+        "consumed_block_number": null
+      }
+    ],
+    "last_cursor": "0x..."
+  }
 }
 ```
 
@@ -1963,6 +2116,70 @@ Response
     "median": "0x14a8"
    }
 }
+```
+
+<a id="chain-set_block_height"></a>
+#### Method `set_block_height`
+* `set_block_height(block_number)`
+    * `block_number`: [`Uint64`](#type-uint64)
+* result: `boolean`
+
+Sets the block height context for archive node queries within a batch request.
+
+**Important**: This method only works within JSON-RPC batch requests and must be
+the first call in the batch. When used, subsequent RPC methods in the same batch
+will query historical state at the specified block height.
+
+This method requires archive mode to be enabled on the node. Archive mode preserves
+historical cell state, allowing queries at past block heights.
+
+###### Params
+
+* `block_number` - The block height at which to query historical state.
+
+###### Returns
+
+Returns `true` if the height context was successfully set. Returns an error if:
+- Archive mode is not enabled on this node.
+- The block number exceeds the current tip.
+- This method is called outside a batch request or not as the first call.
+
+###### Examples
+
+Batch Request
+
+```json
+[
+  {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "method": "set_block_height",
+    "params": ["0x1000"]
+  },
+  {
+    "id": 2,
+    "jsonrpc": "2.0",
+    "method": "get_live_cell",
+    "params": [{"tx_hash": "0x...", "index": "0x0"}, true]
+  }
+]
+```
+
+Batch Response
+
+```json
+[
+  {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": true
+  },
+  {
+    "id": 2,
+    "jsonrpc": "2.0",
+    "result": { "cell": {...}, "status": "live" }
+  }
+]
 ```
 
 ### Module `Debug`
@@ -5853,6 +6070,23 @@ The JSON view of a cell with its status information.
     * `dead` - (**Deprecated**: the dead status will be removed since 0.36.0, please do not rely on the logic that differentiates dead and unknown cells.) The transaction creating this cell is in the chain, and a transaction is found in the chain which uses this cell as an input.
     * `unknown` - CKB does not know the status of the cell. Either the transaction creating this cell is not in the chain yet, or it is no longer live.
 
+### Type `CellWithLifecycle`
+Cell with lifecycle information. Returned by archive mode methods.
+
+#### Fields
+
+`CellWithLifecycle` is a JSON object with the following fields.
+
+* `out_point`: [`OutPoint`](#type-outpoint) - Reference to the cell.
+
+* `output`: [`CellOutput`](#type-celloutput) - The cell output (capacity, lock, type).
+
+* `output_data`: [`JsonBytes`](#type-jsonbytes) `|` `null` - The cell data. Present only if `with_data` is true.
+
+* `created_block_number`: [`BlockNumber`](#type-blocknumber) - Block number where the cell was created.
+
+* `consumed_block_number`: [`BlockNumber`](#type-blocknumber) `|` `null` - Block number where the cell was consumed. Null if never consumed (still live).
+
 ### Type `CellbaseTemplate`
 The cellbase transaction template of the new block for miners.
 
@@ -5944,6 +6178,20 @@ Consensus defines various parameters that influence chain consensus
 * `tx_version`: [`Uint32`](#type-uint32) - The tx version number supported
 
 * `type_id_code_hash`: [`H256`](#type-h256) - The "TYPE_ID" in hex
+
+### Type `ConsumedBlockRange`
+Consumed block range filter with extended semantics for lifecycle queries.
+
+The array structure determines how never-consumed cells are handled:
+
+| Value | Meaning |
+|-------|---------|
+| `null` | No filter on consumption. All cells regardless of status. |
+| `[]` | Never consumed. Currently live cells only. |
+| `[A, B]` | Consumed in range [A, B). Only consumed cells. |
+| `[A, null]` | Consumed at >= A. Only consumed cells. |
+| `[null, B]` | Consumed at < B. Only consumed cells. |
+| `[A]` | Consumed at >= A OR never consumed. |
 
 ### Type `Cycle`
 
@@ -6501,6 +6749,57 @@ Variable-length binary encoded as a 0x-prefixed hex string in JSON.
 | "0x636b62" | 3 bytes, UTF-8 encoding of ckb       |
 | "00"       | Invalid, 0x is required              |
 | "0x0"      | Invalid, each byte requires 2 digits |
+
+### Type `LifecycleFilter`
+Filter for lifecycle-aware cell queries. All fields are optional and combined with AND logic.
+
+#### Fields
+
+`LifecycleFilter` is a JSON object with the following fields.
+
+* `script`: [`Script`](#type-script) `|` `null` - Secondary script filter. If search script type is lock, filter by type script, and vice versa.
+
+* `script_len_range`: [`IndexerRange`](#type-indexerrange) `|` `null` - Filter cells by script length range [min, max).
+
+* `output_data`: [`JsonBytes`](#type-jsonbytes) `|` `null` - Filter cells by output data prefix.
+
+* `output_data_filter_mode`: `"prefix"` `|` `"exact"` `|` `"partial"` `|` `null` - Output data filter mode. Optional, default is prefix.
+
+* `output_data_len_range`: [`IndexerRange`](#type-indexerrange) `|` `null` - Filter cells by output data length range [min, max).
+
+* `output_capacity_range`: [`IndexerRange`](#type-indexerrange) `|` `null` - Filter cells by output capacity range [min, max).
+
+* `created_block_range`: [`IndexerRange`](#type-indexerrange) `|` `null` - Filter cells by created block number range [min, max).
+
+* `consumed_block_range`: [`ConsumedBlockRange`](#type-consumedblockrange) `|` `null` - Filter cells by consumed block range. See ConsumedBlockRange for semantics.
+
+### Type `LifecyclePagination`
+Pagination result for lifecycle cell queries.
+
+#### Fields
+
+`LifecyclePagination` is a JSON object with the following fields.
+
+* `objects`: `Array<` [`CellWithLifecycle`](#type-cellwithlifecycle) `>` - Cell objects matching the query.
+
+* `last_cursor`: [`JsonBytes`](#type-jsonbytes) - Pagination cursor for fetching the next page.
+
+### Type `LifecycleSearchKey`
+Search key for lifecycle-aware cell queries.
+
+#### Fields
+
+`LifecycleSearchKey` is a JSON object with the following fields.
+
+* `script`: [`Script`](#type-script) - Script to search for.
+
+* `script_type`: `"lock"` `|` `"type"` - Script type: lock or type.
+
+* `script_search_mode`: `"prefix"` `|` `"exact"` `|` `"partial"` `|` `null` - Script search mode. Optional, default is prefix.
+
+* `filter`: [`LifecycleFilter`](#type-lifecyclefilter) `|` `null` - Filter cells by additional conditions.
+
+* `with_data`: `boolean` `|` `null` - Include cell data in response. Optional, default is false.
 
 ### Type `LocalNode`
 The information of the node itself.

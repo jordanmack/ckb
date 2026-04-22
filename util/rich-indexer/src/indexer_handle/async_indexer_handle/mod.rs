@@ -1,6 +1,15 @@
+mod count_cells_by_lifecycle;
+mod count_transactions_by_lifecycle;
+mod get_cell_lifecycle;
 mod get_cells;
+mod get_cells_by_lifecycle;
 mod get_cells_capacity;
+mod get_cells_count;
 mod get_transactions;
+mod get_transactions_count;
+mod get_cells_capacity_lite;
+mod get_cells_lite;
+mod get_transactions_lite;
 
 use crate::indexer::to_fixed_array;
 use crate::store::SQLXPool;
@@ -27,7 +36,7 @@ pub struct AsyncRichIndexerHandle {
 }
 
 impl AsyncRichIndexerHandle {
-    /// Construct new AsyncRichIndexerHandle instance
+    /// Construct new AsyncRichIndexerHandle instance.
     pub fn new(store: SQLXPool, pool: Option<Arc<RwLock<Pool>>>, request_limit: usize) -> Self {
         Self {
             store,
@@ -35,6 +44,33 @@ impl AsyncRichIndexerHandle {
             request_limit,
         }
     }
+}
+
+/// Map `IndexerScriptType` to the corresponding output table column name.
+fn script_column_name(script_type: &IndexerScriptType) -> &'static str {
+    match script_type {
+        IndexerScriptType::Lock => "lock_script_id",
+        IndexerScriptType::Type => "type_script_id",
+    }
+}
+
+/// Resolve a script to its database ID using exact match.
+/// Returns `None` if the script does not exist in the database.
+async fn resolve_script_id(
+    store: &SQLXPool,
+    script: &ckb_jsonrpc_types::Script,
+) -> Result<Option<i64>, Error> {
+    let query = SQLXPool::new_query(
+        "SELECT id FROM script WHERE code_hash = $1 AND hash_type = $2 AND args = $3",
+    )
+    .bind(script.code_hash.as_bytes())
+    .bind(script.hash_type as i16)
+    .bind(script.args.as_bytes());
+    store
+        .fetch_optional(query)
+        .await
+        .map(|opt| opt.map(|row| row.get::<i64, _>("id")))
+        .map_err(|err| Error::DB(err.to_string()))
 }
 
 impl AsyncRichIndexerHandle {
@@ -254,7 +290,17 @@ fn get_binary_upper_boundary(value: &[u8]) -> Vec<u8> {
     }
     let value_big = BigUint::from_bytes_be(value);
     let value_upper = value_big + 1usize;
-    value_upper.to_bytes_be()
+    let upper_bytes = value_upper.to_bytes_be();
+    // Pad with leading zeros to preserve original length.
+    // BigUint::to_bytes_be() drops leading zeros, which corrupts prefix search
+    // boundaries for args starting with 0x00.
+    if upper_bytes.len() < value.len() {
+        let mut padded = vec![0u8; value.len() - upper_bytes.len()];
+        padded.extend_from_slice(&upper_bytes);
+        padded
+    } else {
+        upper_bytes
+    }
 }
 
 fn bytes_to_h256(input: &[u8]) -> H256 {
@@ -365,6 +411,18 @@ mod tests {
             hex::decode("b2a8500929d6a1294bf9bf1bf565f549fa4a5f1316a3306ad3d4783e64bcf627")
                 .expect("Decoding failed");
         let result = get_binary_upper_boundary(&input);
+        assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn test_get_binary_upper_boundary_leading_zeros() {
+        // Args starting with 0x00 must preserve length after increment.
+        let input = hex::decode("00014cbca1f0a4e9e7c958c044676bc8776a0e92535da076b60c09e52fcc28")
+            .expect("Decoding failed");
+        let expected = hex::decode("00014cbca1f0a4e9e7c958c044676bc8776a0e92535da076b60c09e52fcc29")
+            .expect("Decoding failed");
+        let result = get_binary_upper_boundary(&input);
+        assert_eq!(result.len(), input.len(), "leading zeros must be preserved");
         assert_eq!(result, expected);
     }
 }

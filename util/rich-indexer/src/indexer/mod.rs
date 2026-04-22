@@ -57,7 +57,7 @@ impl RichIndexer {
 }
 
 impl IndexerSync for RichIndexer {
-    /// Retrieves the tip of the indexer
+    /// Retrieves the tip of the indexer.
     fn tip(&self) -> Result<Option<(BlockNumber, Byte32)>, Error> {
         let indexer_handle = RichIndexerHandle::new(
             self.async_rich_indexer.store.clone(),

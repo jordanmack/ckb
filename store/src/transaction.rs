@@ -9,16 +9,16 @@ use ckb_db_schema::{
     COLUMN_BLOCK_BODY, COLUMN_BLOCK_EPOCH, COLUMN_BLOCK_EXT, COLUMN_BLOCK_EXTENSION,
     COLUMN_BLOCK_FILTER, COLUMN_BLOCK_FILTER_HASH, COLUMN_BLOCK_HEADER, COLUMN_BLOCK_PROPOSAL_IDS,
     COLUMN_BLOCK_UNCLE, COLUMN_CELL, COLUMN_CELL_DATA, COLUMN_CELL_DATA_HASH,
-    COLUMN_CHAIN_ROOT_MMR, COLUMN_EPOCH, COLUMN_INDEX, COLUMN_META, COLUMN_NUMBER_HASH,
-    COLUMN_TRANSACTION_INFO, COLUMN_UNCLES, Col, META_CURRENT_EPOCH_KEY,
+    COLUMN_CELL_LIFECYCLE, COLUMN_CHAIN_ROOT_MMR, COLUMN_EPOCH, COLUMN_INDEX, COLUMN_META,
+    COLUMN_NUMBER_HASH, COLUMN_TRANSACTION_INFO, COLUMN_UNCLES, Col, META_CURRENT_EPOCH_KEY,
     META_LATEST_BUILT_FILTER_DATA_KEY, META_TIP_HEADER_KEY,
 };
-use ckb_error::Error;
+use ckb_error::{Error, InternalErrorKind};
 use ckb_freezer::Freezer;
 use ckb_merkle_mountain_range::{Error as MMRError, MMRStore, Result as MMRResult};
 use ckb_types::{
     core::{
-        BlockExt, BlockView, EpochExt, HeaderView, TransactionView,
+        BlockExt, BlockNumber, BlockView, EpochExt, HeaderView, TransactionView,
         cell::{CellChecker, CellProvider, CellStatus},
     },
     packed::{self, Byte32, OutPoint},
@@ -32,6 +32,7 @@ pub struct StoreTransaction {
     pub(crate) inner: RocksDBTransaction,
     pub(crate) freezer: Option<Freezer>,
     pub(crate) cache: Arc<StoreCache>,
+    pub(crate) archive_mode: bool,
 }
 
 impl ChainStore for StoreTransaction {
@@ -78,6 +79,12 @@ impl CellProvider for StoreTransaction {
     fn cell(&self, out_point: &OutPoint, eager_load: bool) -> CellStatus {
         match self.get_cell(out_point) {
             Some(mut cell_meta) => {
+                // Check if consumed (archive mode). Return Unknown per v0.36.0 deprecation.
+                if let Some(lifecycle) = self.get_cell_lifecycle(out_point) {
+                    if lifecycle.is_consumed() {
+                        return CellStatus::Unknown;
+                    }
+                }
                 if eager_load {
                     if let Some((data, data_hash)) = self.get_cell_data(out_point) {
                         cell_meta.mem_cell_data = Some(data);
@@ -94,6 +101,10 @@ impl CellProvider for StoreTransaction {
 impl CellChecker for StoreTransaction {
     fn is_live(&self, out_point: &OutPoint) -> Option<bool> {
         if self.have_cell(out_point) {
+            // Check if consumed (archive mode only).
+            if let Some(lifecycle) = self.get_cell_lifecycle(out_point) {
+                return Some(lifecycle.is_live());
+            }
             Some(true)
         } else {
             None
@@ -130,6 +141,11 @@ impl<'a> ChainStore for StoreTransactionSnapshot<'a> {
 }
 
 impl StoreTransaction {
+    /// Return whether archive mode is enabled.
+    pub fn archive_mode(&self) -> bool {
+        self.archive_mode
+    }
+
     /// TODO(doc): @quake
     pub fn insert_raw(&self, col: Col, key: &[u8], value: &[u8]) -> Result<(), Error> {
         self.inner.put(col, key, value)
@@ -327,6 +343,29 @@ impl StoreTransaction {
         )
     }
 
+    /// Insert a single cell into the cell storage.
+    pub fn insert_cell(
+        &self,
+        out_point: &packed::OutPoint,
+        cell: &packed::CellEntry,
+        cell_data: Option<&packed::CellDataEntry>,
+    ) -> Result<(), Error> {
+        let key = out_point.to_cell_key();
+        self.insert_raw(COLUMN_CELL, &key, cell.as_slice())?;
+        if let Some(data) = cell_data {
+            self.insert_raw(COLUMN_CELL_DATA, &key, data.as_slice())?;
+            self.insert_raw(
+                COLUMN_CELL_DATA_HASH,
+                &key,
+                data.output_data_hash().as_slice(),
+            )?;
+        } else {
+            self.insert_raw(COLUMN_CELL_DATA, &key, &[])?;
+            self.insert_raw(COLUMN_CELL_DATA_HASH, &key, &[])?;
+        }
+        Ok(())
+    }
+
     /// TODO(doc): @quake
     pub fn insert_cells(
         &self,
@@ -413,6 +452,77 @@ impl StoreTransaction {
             META_LATEST_BUILT_FILTER_DATA_KEY,
             block_hash.as_slice(),
         )
+    }
+
+    /// Insert lifecycle for a newly created cell.
+    ///
+    /// Note: Lifecycle uses `out_point.as_slice()` directly as the key.
+    /// Cell columns (COLUMN_CELL, COLUMN_CELL_DATA, etc.) use `out_point.to_cell_key()`
+    /// which applies additional formatting. This difference is intentional.
+    pub fn insert_cell_lifecycle(
+        &self,
+        out_point: &OutPoint,
+        created_at_height: BlockNumber,
+    ) -> Result<(), Error> {
+        let lifecycle = packed::CellLifecycle::new_builder()
+            .created_at_height(created_at_height)
+            .consumed_at_height(u64::MAX)
+            .build();
+        self.insert_raw(
+            COLUMN_CELL_LIFECYCLE,
+            out_point.as_slice(),
+            lifecycle.as_slice(),
+        )
+    }
+
+    /// Get lifecycle data for a cell.
+    pub fn get_cell_lifecycle(&self, out_point: &OutPoint) -> Option<packed::CellLifecycle> {
+        self.inner
+            .get_pinned(COLUMN_CELL_LIFECYCLE, out_point.as_slice())
+            .expect("db operation should be ok")
+            .map(|slice| {
+                packed::CellLifecycleReader::from_slice_should_be_ok(slice.as_ref()).to_entity()
+            })
+    }
+
+    /// Update consumed_at_height for a spent cell (read-modify-write).
+    pub fn update_cell_consumed_at_height(
+        &self,
+        out_point: &OutPoint,
+        consumed_at_height: BlockNumber,
+    ) -> Result<(), Error> {
+        let existing = self
+            .get_cell_lifecycle(out_point)
+            .ok_or_else(|| InternalErrorKind::Database.other("Cell lifecycle not found for update"))?;
+
+        let updated = packed::CellLifecycle::new_builder()
+            .created_at_height(existing.created_at_height())
+            .consumed_at_height(consumed_at_height)
+            .build();
+
+        self.insert_raw(
+            COLUMN_CELL_LIFECYCLE,
+            out_point.as_slice(),
+            updated.as_slice(),
+        )
+    }
+
+    /// Update lifecycle with full struct (for detach operations).
+    pub fn update_cell_lifecycle(
+        &self,
+        out_point: &OutPoint,
+        lifecycle: packed::CellLifecycle,
+    ) -> Result<(), Error> {
+        self.insert_raw(
+            COLUMN_CELL_LIFECYCLE,
+            out_point.as_slice(),
+            lifecycle.as_slice(),
+        )
+    }
+
+    /// Delete lifecycle entry (during detach_block_cell for cells created at detached block).
+    pub fn delete_cell_lifecycle(&self, out_point: &OutPoint) -> Result<(), Error> {
+        self.delete(COLUMN_CELL_LIFECYCLE, out_point.as_slice())
     }
 }
 

@@ -1,8 +1,10 @@
+use crate::context::get_query_height;
 use crate::error::RPCError;
 use async_trait::async_trait;
 use ckb_jsonrpc_types::{
-    IndexerCell, IndexerCellsCapacity, IndexerOrder, IndexerPagination, IndexerSearchKey,
-    IndexerTip, IndexerTx, JsonBytes, Uint32,
+    IndexerCell, IndexerCellLite, IndexerCellsCapacity, IndexerCellsCapacityLite, IndexerCellsCount,
+    IndexerOrder, IndexerPagination, IndexerSearchKey, IndexerSearchKeyLite, IndexerTip,
+    IndexerTransactionsCount, IndexerTx, IndexerTxLite, JsonBytes, Uint32,
 };
 use ckb_rich_indexer::AsyncRichIndexerHandle;
 use jsonrpc_core::Result;
@@ -155,6 +157,130 @@ pub trait RichIndexerRpc {
         &self,
         search_key: IndexerSearchKey,
     ) -> Result<Option<IndexerCellsCapacity>>;
+
+    /// Returns the count of live cells matching the search key.
+    ///
+    /// This method returns a single count without pagination, making it efficient
+    /// for getting totals without iterating through pages.
+    ///
+    /// ## Parameters
+    ///
+    /// * search_key: Same as `get_cells`.
+    ///
+    /// ## Returns
+    ///
+    /// * count - total count of cells matching the query
+    /// * block_hash - indexed tip block hash
+    /// * block_number - indexed tip block number
+    #[rpc(name = "get_cells_count")]
+    async fn get_cells_count(&self, search_key: IndexerSearchKey) -> Result<IndexerCellsCount>;
+
+    /// Returns the count of distinct transactions matching the search key.
+    ///
+    /// This method counts unique transactions that either created or consumed
+    /// cells matching the search key. A transaction is counted once even if it
+    /// both creates and consumes matching cells.
+    ///
+    /// ## Parameters
+    ///
+    /// * search_key: Same as `get_transactions`.
+    ///
+    /// ## Returns
+    ///
+    /// * count - total count of distinct transactions matching the query
+    /// * block_hash - indexed tip block hash
+    /// * block_number - indexed tip block number
+    #[rpc(name = "get_transactions_count")]
+    async fn get_transactions_count(
+        &self,
+        search_key: IndexerSearchKey,
+    ) -> Result<IndexerTransactionsCount>;
+
+    /// Returns live cells using a simplified, high-performance query.
+    ///
+    /// Uses exact script matching only and returns minimal cell data (out_point
+    /// and capacity). Designed for addresses with millions of cells where
+    /// `get_cells` would timeout.
+    ///
+    /// Results are always returned in ascending order. DESC is not supported
+    /// because no efficient query plan exists for reverse-ordered live cell
+    /// retrieval with the current index structure.
+    ///
+    /// ## Params
+    ///
+    /// * search_key:
+    ///     - script - Script (exact match only)
+    ///     - script_type - enum, lock | type
+    /// * limit: result size limit
+    /// * after: pagination parameter, optional
+    ///
+    /// ## Returns
+    ///
+    /// * objects: array of {out_point, capacity}
+    /// * last_cursor: pagination parameter
+    #[rpc(name = "get_cells_lite")]
+    async fn get_cells_lite(
+        &self,
+        search_key: IndexerSearchKeyLite,
+        limit: Uint32,
+        after: Option<JsonBytes>,
+    ) -> Result<IndexerPagination<IndexerCellLite>>;
+
+    /// Returns transactions using a simplified, high-performance query.
+    ///
+    /// Uses exact script matching and returns deduplicated transaction hashes
+    /// with block numbers. Avoids the UNION ALL pattern that causes timeouts
+    /// in `get_transactions` for high-cell-count addresses.
+    ///
+    /// Results are ordered by cell creation tx_id. Consumption transactions
+    /// appear at the position of the consumed cell, not at the consumption
+    /// block. The caller receives block_number per tx_hash and can re-sort
+    /// client-side if strict chronological order is needed.
+    ///
+    /// ## Params
+    ///
+    /// * search_key:
+    ///     - script - Script (exact match only)
+    ///     - script_type - enum, lock | type
+    /// * order: enum, asc | desc
+    /// * limit: result size limit
+    /// * after: pagination parameter, optional
+    ///
+    /// ## Returns
+    ///
+    /// * objects: array of {tx_hash, block_number}
+    /// * last_cursor: pagination parameter
+    #[rpc(name = "get_transactions_lite")]
+    async fn get_transactions_lite(
+        &self,
+        search_key: IndexerSearchKeyLite,
+        order: IndexerOrder,
+        limit: Uint32,
+        after: Option<JsonBytes>,
+    ) -> Result<IndexerPagination<IndexerTxLite>>;
+
+    /// Returns the total capacity and cell count using a simplified,
+    /// high-performance query.
+    ///
+    /// Uses exact script matching and avoids unnecessary JOINs.
+    ///
+    /// ## Params
+    ///
+    /// * search_key:
+    ///     - script - Script (exact match only)
+    ///     - script_type - enum, lock | type
+    ///
+    /// ## Returns
+    ///
+    /// * capacity - total capacity in shannons
+    /// * cells_count - total count of live cells
+    /// * block_hash - indexed tip block hash
+    /// * block_number - indexed tip block number
+    #[rpc(name = "get_cells_capacity_lite")]
+    async fn get_cells_capacity_lite(
+        &self,
+        search_key: IndexerSearchKeyLite,
+    ) -> Result<IndexerCellsCapacityLite>;
 }
 
 #[derive(Clone)]
@@ -184,8 +310,10 @@ impl RichIndexerRpc for RichIndexerRpcImpl {
         limit: Uint32,
         after: Option<JsonBytes>,
     ) -> Result<IndexerPagination<IndexerCell>> {
+        // Use archive-aware query when set_block_height has been called.
+        let query_height = get_query_height();
         self.handle
-            .get_cells(search_key, order, limit, after)
+            .get_cells_at_height(search_key, order, limit, after, query_height)
             .await
             .map_err(|e| RPCError::custom(RPCError::Indexer, e))
     }
@@ -197,8 +325,10 @@ impl RichIndexerRpc for RichIndexerRpcImpl {
         limit: Uint32,
         after: Option<JsonBytes>,
     ) -> Result<IndexerPagination<IndexerTx>> {
+        // Use archive-aware query when set_block_height has been called.
+        let query_height = get_query_height();
         self.handle
-            .get_transactions(search_key, order, limit, after)
+            .get_transactions_at_height(search_key, order, limit, after, query_height)
             .await
             .map_err(|e| RPCError::custom(RPCError::Indexer, e))
     }
@@ -207,8 +337,66 @@ impl RichIndexerRpc for RichIndexerRpcImpl {
         &self,
         search_key: IndexerSearchKey,
     ) -> Result<Option<IndexerCellsCapacity>> {
+        // Use archive-aware query when set_block_height has been called.
+        let query_height = get_query_height();
         self.handle
-            .get_cells_capacity(search_key)
+            .get_cells_capacity_at_height(search_key, query_height)
+            .await
+            .map_err(|e| RPCError::custom(RPCError::Indexer, e))
+    }
+
+    async fn get_cells_count(&self, search_key: IndexerSearchKey) -> Result<IndexerCellsCount> {
+        // Use archive-aware query when set_block_height has been called.
+        let query_height = get_query_height();
+        self.handle
+            .get_cells_count_at_height(search_key, query_height)
+            .await
+            .map_err(|e| RPCError::custom(RPCError::Indexer, e))
+    }
+
+    async fn get_transactions_count(
+        &self,
+        search_key: IndexerSearchKey,
+    ) -> Result<IndexerTransactionsCount> {
+        // Use archive-aware query when set_block_height has been called.
+        let query_height = get_query_height();
+        self.handle
+            .get_transactions_count_at_height(search_key, query_height)
+            .await
+            .map_err(|e| RPCError::custom(RPCError::Indexer, e))
+    }
+
+    async fn get_cells_lite(
+        &self,
+        search_key: IndexerSearchKeyLite,
+        limit: Uint32,
+        after: Option<JsonBytes>,
+    ) -> Result<IndexerPagination<IndexerCellLite>> {
+        self.handle
+            .get_cells_lite(search_key, limit, after)
+            .await
+            .map_err(|e| RPCError::custom(RPCError::Indexer, e))
+    }
+
+    async fn get_transactions_lite(
+        &self,
+        search_key: IndexerSearchKeyLite,
+        order: IndexerOrder,
+        limit: Uint32,
+        after: Option<JsonBytes>,
+    ) -> Result<IndexerPagination<IndexerTxLite>> {
+        self.handle
+            .get_transactions_lite(search_key, order, limit, after)
+            .await
+            .map_err(|e| RPCError::custom(RPCError::Indexer, e))
+    }
+
+    async fn get_cells_capacity_lite(
+        &self,
+        search_key: IndexerSearchKeyLite,
+    ) -> Result<IndexerCellsCapacityLite> {
+        self.handle
+            .get_cells_capacity_lite(search_key)
             .await
             .map_err(|e| RPCError::custom(RPCError::Indexer, e))
     }

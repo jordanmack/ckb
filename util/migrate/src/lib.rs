@@ -5,6 +5,7 @@
 // declare here for mute ./devtools/ci/check-cargotoml.sh error
 extern crate num_cpus;
 
+pub mod archive_migration;
 pub mod migrate;
 mod migrations;
 #[cfg(test)]

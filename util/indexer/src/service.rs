@@ -35,7 +35,7 @@ pub struct IndexerService {
 }
 
 impl IndexerService {
-    /// Construct new Indexer service instance from DBConfig and IndexerConfig
+    /// Construct new Indexer service instance from DBConfig and IndexerConfig.
     pub fn new(
         ckb_db: SecondaryDB,
         pool_service: PoolService,
@@ -44,6 +44,7 @@ impl IndexerService {
     ) -> Self {
         let store_opts = Self::indexer_store_options(config);
         let store = RocksdbStore::new(&store_opts, &config.store);
+
         let sync = IndexerSyncService::new(
             ckb_db,
             pool_service,
@@ -92,7 +93,7 @@ impl IndexerService {
     }
 
     fn get_indexer(&self) -> Indexer<RocksdbStore> {
-        // assume that long fork will not happen >= 100 blocks.
+        // Assume that long fork will not happen >= 100 blocks.
         let keep_num = 100;
         Indexer::new(
             self.store.clone(),

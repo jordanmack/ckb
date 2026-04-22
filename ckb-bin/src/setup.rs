@@ -1,9 +1,9 @@
 #[cfg(not(target_os = "windows"))]
 use ckb_app_config::DaemonArgs;
 use ckb_app_config::{
-    AppConfig, CustomizeSpec, ExitCode, ExportArgs, ImportArgs, InitArgs, MigrateArgs, MinerArgs,
-    PeerIDArgs, ReplayArgs, ResetDataArgs, RunArgs, StatsArgs, generate_random_key,
-    read_secret_key, write_secret_to_file,
+    AppConfig, ArchiveMigrateAction, ArchiveMigrateArgs, CustomizeSpec, ExitCode, ExportArgs,
+    ImportArgs, InitArgs, MigrateArgs, MinerArgs, PeerIDArgs, ReplayArgs, ResetDataArgs, RunArgs,
+    StatsArgs, generate_random_key, read_secret_key, write_secret_to_file,
 };
 use ckb_chain_spec::{ChainSpec, consensus::Consensus};
 use ckb_jsonrpc_types::ScriptHashType;
@@ -143,6 +143,35 @@ H256::from_str(&target[2..]).expect("default assume_valid_target for testnet mus
             check,
             force,
             include_background,
+        })
+    }
+
+    /// Executes `ckb archive-migrate`.
+    pub fn archive_migrate(self, matches: &ArgMatches) -> Result<ArchiveMigrateArgs, ExitCode> {
+        let config = self.config.into_ckb()?;
+        let force = matches.get_flag(cli::ARG_FORCE);
+
+        // Determine the action from mutually exclusive flags.
+        let action = if matches.get_flag(cli::ARG_TO_ARCHIVE) {
+            ArchiveMigrateAction::ToArchive
+        } else if matches.get_flag(cli::ARG_TO_PRUNING) {
+            ArchiveMigrateAction::ToPruning
+        } else if matches.get_flag(cli::ARG_RESUME) {
+            ArchiveMigrateAction::Resume
+        } else if matches.get_flag(cli::ARG_STATUS) {
+            ArchiveMigrateAction::Status
+        } else if matches.get_flag(cli::ARG_ABANDON) {
+            ArchiveMigrateAction::Abandon
+        } else {
+            // This should not happen due to clap's ArgGroup requirement.
+            eprintln!("Args Error: One of --to-archive, --to-pruning, --resume, --status, or --abandon is required");
+            return Err(ExitCode::Cli);
+        };
+
+        Ok(ArchiveMigrateArgs {
+            config,
+            action,
+            force,
         })
     }
 
@@ -286,7 +315,10 @@ H256::from_str(&target[2..]).expect("default assume_valid_target for testnet mus
                 .expect("has default value")
                 .to_string()
         } else {
-            matches.get_one::<String>("spec").unwrap().to_string()
+            matches
+                .get_one::<String>("spec")
+                .expect("spec argument must have a value when present")
+                .to_string()
         };
         let rpc_port = matches
             .get_one::<String>(cli::ARG_RPC_PORT)

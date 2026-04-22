@@ -25,6 +25,8 @@ pub const CMD_GEN_SECRET: &str = "gen";
 pub const CMD_FROM_SECRET: &str = "from-secret";
 /// Subcommand `migrate`.
 pub const CMD_MIGRATE: &str = "migrate";
+/// Subcommand `archive-migrate`.
+pub const CMD_ARCHIVE_MIGRATE: &str = "archive-migrate";
 /// Subcommand `daemon`
 pub const CMD_DAEMON: &str = "daemon";
 /// Command line argument `--config-dir`.
@@ -111,6 +113,16 @@ pub const ARG_OVERWRITE_CHAIN_SPEC: &str = "overwrite-spec";
 pub const ARG_ASSUME_VALID_TARGET: &str = "assume-valid-target";
 /// Command line argument `--check`.
 pub const ARG_MIGRATE_CHECK: &str = "check";
+/// Command line argument `--to-archive` for archive migration.
+pub const ARG_TO_ARCHIVE: &str = "to-archive";
+/// Command line argument `--to-pruning` for archive migration.
+pub const ARG_TO_PRUNING: &str = "to-pruning";
+/// Command line argument `--resume` for archive migration.
+pub const ARG_RESUME: &str = "resume";
+/// Command line argument `--status` for archive migration.
+pub const ARG_STATUS: &str = "status";
+/// Command line argument `--abandon` for archive migration.
+pub const ARG_ABANDON: &str = "abandon";
 /// Command line argument `daemon --check`
 pub const ARG_DAEMON_CHECK: &str = "check";
 /// Command line argument `daemon --stop`
@@ -149,7 +161,8 @@ pub fn basic_app() -> Command {
         .subcommand(stats())
         .subcommand(reset_data())
         .subcommand(peer_id())
-        .subcommand(migrate());
+        .subcommand(migrate())
+        .subcommand(archive_migrate());
 
     #[cfg(not(target_os = "windows"))]
     let command = command.subcommand(daemon());
@@ -422,6 +435,65 @@ fn migrate() -> Command {
                 .long(ARG_INCLUDE_BACKGROUND)
                 .action(clap::ArgAction::SetTrue)
                 .help("Whether include background migrations"),
+        )
+}
+
+fn archive_migrate() -> Command {
+    Command::new(CMD_ARCHIVE_MIGRATE)
+        .about("Migrate between pruning and archive node modes")
+        .arg(
+            Arg::new(ARG_TO_ARCHIVE)
+                .long(ARG_TO_ARCHIVE)
+                .action(clap::ArgAction::SetTrue)
+                .help(
+                    "Convert from pruning mode to archive mode. \
+                     This reconstructs historical cell data and builds lifecycle tracking.",
+                ),
+        )
+        .arg(
+            Arg::new(ARG_TO_PRUNING)
+                .long(ARG_TO_PRUNING)
+                .action(clap::ArgAction::SetTrue)
+                .conflicts_with(ARG_TO_ARCHIVE)
+                .help(
+                    "Convert from archive mode to pruning mode. \
+                     This removes historical cell data and lifecycle tracking to save disk space.",
+                ),
+        )
+        .arg(
+            Arg::new(ARG_RESUME)
+                .long(ARG_RESUME)
+                .action(clap::ArgAction::SetTrue)
+                .conflicts_with_all([ARG_TO_ARCHIVE, ARG_TO_PRUNING])
+                .help("Resume an interrupted migration from the last checkpoint."),
+        )
+        .arg(
+            Arg::new(ARG_STATUS)
+                .long(ARG_STATUS)
+                .action(clap::ArgAction::SetTrue)
+                .conflicts_with_all([ARG_TO_ARCHIVE, ARG_TO_PRUNING, ARG_RESUME])
+                .help("Display the current archive mode status and any migration progress."),
+        )
+        .arg(
+            Arg::new(ARG_ABANDON)
+                .long(ARG_ABANDON)
+                .action(clap::ArgAction::SetTrue)
+                .conflicts_with_all([ARG_TO_ARCHIVE, ARG_TO_PRUNING, ARG_RESUME, ARG_STATUS])
+                .help(
+                    "Abandon an interrupted migration without completing it. \
+                     This clears the migration status but may leave partial lifecycle data.",
+                ),
+        )
+        .arg(
+            Arg::new(ARG_FORCE)
+                .long(ARG_FORCE)
+                .action(clap::ArgAction::SetTrue)
+                .help("Run migration without interactive confirmation prompt."),
+        )
+        .group(
+            ArgGroup::new("action")
+                .args([ARG_TO_ARCHIVE, ARG_TO_PRUNING, ARG_RESUME, ARG_STATUS, ARG_ABANDON])
+                .required(true),
         )
 }
 
